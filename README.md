@@ -160,10 +160,46 @@ Recursively discovers all `_Duplicates` folders (created by `Find-MediaDuplicate
 
 ---
 
+## 4. AI Photo Auto-Tagging Script (`Tag-MediaPhotos.ps1`)
+
+Automatically analyzes photo content and assigns **up to 8 consistent tags** per photo (or **JPG + RAW pair**), prioritizing reuse of existing library tags (`.smartmediasorter_tags.json`), with hybrid routing **Google Cloud (`gemini-4-hydrogen`) -> Local GPU (`llama.cpp` / `Ollama`) -> NAS CPU (`llama`)**.
+
+### Key Features
+1. **JPG + RAW Pairing:** Raster + RAW pairs sharing the same directory and base name (with `PerceptualHash` fallback for burst sequences) are analyzed once and receive the exact same ≤ 8 tags:
+   - **JPG / Raster:** Embedded `XMP-dc:Subject`, `IPTC:Keywords` (UTF-8), and `EXIF:XPKeywords`, plus refreshed `Sha256` and `DirectoryHash` in `.smartmediasorter_db.json`.
+   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** Non-destructive `<BaseName>.xmp` sidecar (preserves ON1/Lightroom edits and leaves RAW `Sha256` untouched).
+2. **Existing Tag Reuse:** Maintains `.smartmediasorter_tags.json`, injects top vocabulary tags into the AI prompt, and canonicalizes responses (diacritics, simple singular/plural stems, user-defined aliases). Default `-ExistingTagMode Complete` preserves existing manual tags and tops up to 8.
+3. **Cross-Project Cloud Billing Budget Sync (65% Cap) & Local Fallback:**
+   - Uses `gemini-4-hydrogen` with `thinkingLevel=low` (~$0.003/photo) up to **65% ($6.50)** of the monthly $10 Google AI Pro credit, automatically syncing total cross-project spend from Google Cloud Billing (**Pub/Sub Budget feed** or **BigQuery Export** via native PowerShell `.NET` RS256 JWT Service Account auth — no `gcloud` required) combined with live `usageMetadata` token accounting.
+   - Automatically falls back to local PC GPU (`llama-server` / `Ollama`) and optional NAS CPU container once the 65% cap is reached, protecting the remaining 35% for other projects.
+
+### Usage Examples (`Tag-MediaPhotos.ps1`)
+```powershell
+# Dry run (-WhatIf)
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" -WhatIf -Verbose
+
+# Initial full-library bulk tagging 100% locally on PC GPU ($0 cloud spend)
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider LlamaCpp -LocalGpuEndpoint "http://localhost:8080"
+
+# Ongoing incremental tagging: Gemini 4 Hydrogen up to 65% ($6.50) -> PC GPU -> NAS CPU
+$env:GEMINI_API_KEY = "your_ai_studio_key"
+$env:GOOGLE_APPLICATION_CREDENTIALS = "C:\Keys\gcp-billing-reader.json"
+$env:SMARTMEDIA_BUDGET_SUBSCRIPTION = "projects/my-project/subscriptions/billing-spend-sub"
+
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" `
+  -RoutingMode CloudWithLocalFallback `
+  -CloudModel "gemini-4-hydrogen" `
+  -LocalGpuEndpoint "http://localhost:8080" `
+  -NasFallbackEndpoint "http://192.168.1.50:8080"
+```
+
+---
+
 ## Running Automated Tests
 
-The integration test suite verifies all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
+The integration test suites verify all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
 ```

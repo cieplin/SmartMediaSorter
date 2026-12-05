@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+*.log
+*.json
+.idea
+.vscode
+tests/
+docker/
+docker-compose*.yml
+Dockerfile*
+.dockerignore
+*.md
+!README.md
+!README_PL.md
