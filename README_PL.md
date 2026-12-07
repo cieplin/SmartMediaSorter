@@ -155,10 +155,61 @@ Rekurencyjnie wyszukuje w podanym katalogu wszystkie foldery `_Duplicates` (utwo
 
 ---
 
+## 4. Skrypt automatycznego tagowania zdjęć AI (`Tag-MediaPhotos.ps1`)
+
+Automatycznie rozpoznaje zawartość zdjęć i nadaje im **do 8 spójnych tagów** z priorytetem ponownego użycia już istniejących tagów ze słownika biblioteki (`.smartmediasorter_tags.json`), pełną spójnością dla par **JPG + RAW** oraz hybrydowym routingiem **Chmura Google (`gemini-4-hydrogen`) -> lokalne GPU (RX 9070 XT) -> NAS CPU (`llama`)**.
+
+### Zasada działania
+1. **Parowanie JPG + RAW:** Pliki z tym samym rdzeniem nazwy w katalogu (np. `DSC_0001.JPG` + `DSC_0001.ARW` lub `2026-12-01_100000_000.jpg` + `.arw`, z fallbackiem przez `PerceptualHash`) są łączone w jedną jednostkę. Model AI analizuje tylko 1 zmniejszony w pamięci podgląd JPG (≤ 1024 px), a identyczny zestaw ≤ 8 tagów trafia do obu plików:
+   - **JPG / PNG / WebP / TIFF / HEIC:** zapis bezpośrednio w metadanych pliku (`XMP-dc:Subject`, `IPTC:Keywords` UTF-8, `EXIF:XPKeywords`) + odświeżenie `Sha256` i `DirectoryHash` w `.smartmediasorter_db.json`.
+   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** bezpieczny, niedestrukcyjny zapis do sidecara `<nazwa>.xmp` (zachowuje obróbkę z ON1 / Lightrooma i nie zmienia sumy `Sha256` pliku RAW).
+2. **Ponowne użycie istniejących tagów (`.smartmediasorter_tags.json`):** Skrypt zbiera dotychczasowe tagi z kolekcji, wstrzykuje najpopularniejsze do promptu AI, a zwrócone propozycje ujednolica (polskie znaki diakrytyczne, odmiana/liczba mnoga, własne aliasy w sekcji `Aliases`). Domyślny tryb `-ExistingTagMode Complete` zachowuje ręczne tagi i dopełnia brakujące do limitu 8.
+3. **Kaskadowy routing AI i automatyczny bezpiecznik 65% budżetu (\$6,50 z \$10):**
+   - **Chmura (`gemini-4-hydrogen`, `thinkingLevel=low`):** Koszt ok. \$0,003/zdjęcie (~2 100 zdjęć w progu \$6,50).
+   - **Automatyczne śledzenie wydatków ze wszystkich projektów:** Jeśli podasz klucz tylko-do-odczytu konta serwisowego Google Cloud (`-GcpServiceAccountKeyPath`) oraz subskrypcję Pub/Sub budżetu (`-GcpBudgetPubSubSubscription`) lub tabelę BigQuery (`-GcpBigQueryBillingTable`), skrypt natywnie w `.NET` (bez `gcloud`) pobiera łączne miesięczne zużycie ze wszystkich Twoich projektów i dolicza bieżące tokeny z `usageMetadata`. Po osiągnięciu **65% (\$6,50)** automatycznie przełącza się na lokalne GPU, zostawiając pozostałe **35% (\$3,50)** dla innych Twoich projektów.
+   - **Lokalne GPU / NAS (`LlamaCpp` / `Ollama`):** Domyślny fallback na lokalny serwer `llama-server` na PC (np. **Radeon RX 9070 XT 16 GB** z Vulkan/ROCm) oraz opcjonalny fallback drugiego poziomu na kontener `llama` na **NAS UGREEN DXP4800 Plus**.
+
+### Przykłady użycia (`Tag-MediaPhotos.ps1`)
+```powershell
+# 1. Symulacja działania (-WhatIf) bez zapisu do plików
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" -WhatIf -Verbose
+
+# 2. Pierwszy duży wsad na całej bibliotece — 100% lokalnie na PC GPU (RX 9070 XT, $0 kosztów chmury)
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider LlamaCpp -LocalGpuEndpoint "http://localhost:8080"
+
+# 3. Bieżące serie zdjęć — Chmura Gemini 4 Hydrogen do 65% ($6.50) z automatyczną synchronizacją salda + fallback na GPU i NAS
+$env:GEMINI_API_KEY = "twój_klucz_ai_studio"
+$env:GOOGLE_APPLICATION_CREDENTIALS = "C:\Keys\gcp-billing-reader.json"
+$env:SMARTMEDIA_BUDGET_SUBSCRIPTION = "projects/moj-projekt/subscriptions/billing-spend-sub"
+
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" `
+  -RoutingMode CloudWithLocalFallback `
+  -CloudModel "gemini-4-hydrogen" `
+  -LocalGpuEndpoint "http://localhost:8080" `
+  -NasFallbackEndpoint "http://192.168.1.50:8080"
+```
+
+### Jak w 3 minuty skonfigurować automatyczne pobieranie salda ze wszystkich projektów (Google Cloud Pub/Sub)
+1. W **Google Cloud Console -> Pub/Sub -> Topics** utwórz temat np. `billing-spend`, a w nim domyślną subskrypcję Pull: `billing-spend-sub` (w całości mieści się w darmowym Free Tier).
+2. W **Google Cloud Console -> Billing -> Budgets & alerts** utwórz budżet na **Wszystkie projekty**, kwota `10 USD` (miesięcznie), w filtrze kredytów wybierz **Exclude discounts & promotions** (aby raportować koszt brutto schodzący z Twojego kredytu AI Pro) i podepnij temat Pub/Sub `billing-spend`. Google co ok. 20 minut wyśle tam aktualne łączne zużycie `costAmount`.
+3. W **IAM & Admin -> Service Accounts** utwórz konto serwisowe np. `billing-reader`, nadaj mu wyłącznie rolę `Pub/Sub Subscriber` na subskrypcji `billing-spend-sub`, pobierz klucz JSON i wskaż go w `GOOGLE_APPLICATION_CREDENTIALS`.
+
+### Uruchamianie przez Docker (`docker/docker-compose.yml`)
+```bash
+# Serwer llama.cpp Vulkan na PC z Radeon RX 9070 XT:
+docker compose -f docker/docker-compose.yml --profile pc-gpu up -d llama-gpu
+
+# Uruchomienie taggera na żądanie (np. na NAS UGREEN DXP4800 Plus):
+PHOTOS_HOST_PATH=/volume1/Pictures docker compose -f docker/docker-compose.yml --profile runner run --rm tagger -Path /photos -RoutingMode LocalFirst -LocalGpuEndpoint http://host.docker.internal:8080
+```
+
+---
+
 ## Uruchamianie testów automatycznych
 
-Skrypt testów integracyjnych weryfikuje wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
+Skrypty testów integracyjnych weryfikują wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
 ```

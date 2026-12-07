@@ -20,7 +20,7 @@ function Write-SorterLog {
         [string]$Message,
 
         [Parameter()]
-        [ValidateSet("INFO", "MOVED", "COPIED", "DELETED", "DUPLICATE", "FALLBACK", "WHATIF", "WARN", "ERROR")]
+        [ValidateSet("INFO", "MOVED", "COPIED", "DELETED", "DUPLICATE", "FALLBACK", "TAGGED", "WHATIF", "WARN", "ERROR")]
         [string]$Level = "INFO",
 
         [Parameter(Mandatory = $true)]
@@ -39,6 +39,7 @@ function Write-SorterLog {
         "FALLBACK"  { Write-Verbose $logLine }
         "MOVED"     { Write-Host $logLine -ForegroundColor Green }
         "COPIED"    { Write-Host $logLine -ForegroundColor Cyan }
+        "TAGGED"    { Write-Host $logLine -ForegroundColor Green }
         "DELETED"   { Write-Host $logLine -ForegroundColor DarkRed }
         "WHATIF"    { Write-Host $logLine -ForegroundColor Magenta }
         default     { Write-Verbose $logLine }
@@ -48,15 +49,27 @@ function Write-SorterLog {
 function Get-NormalizedPath {
     <#
     .SYNOPSIS
-        Returns a canonical Windows full path without trailing backslash for reliable dictionary lookups.
+        Returns a canonical full path without trailing directory separator for reliable dictionary lookups.
+        Uses '\' on Windows and '/' on Linux/macOS.
     #>
     param([Parameter(Mandatory = $true)][string]$Path)
-    $windowsStyle = $Path -replace '/', '\'
-    $full = [System.IO.Path]::GetFullPath($windowsStyle)
-    if ($full.Length -gt 3 -and $full.EndsWith('\')) {
-        $full = $full.TrimEnd('\')
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    if ($IsWindows) {
+        $platformStyle = $Path -replace '/', '\'
+        $full = [System.IO.Path]::GetFullPath($platformStyle)
+        if ($full.Length -gt 3 -and $full.EndsWith('\')) {
+            $full = $full.TrimEnd('\')
+        }
+        return $full
     }
-    return $full
+    else {
+        $platformStyle = $Path -replace '\\', '/'
+        $full = [System.IO.Path]::GetFullPath($platformStyle)
+        if ($full.Length -gt 1 -and $full.EndsWith($sep)) {
+            $full = $full.TrimEnd($sep)
+        }
+        return $full
+    }
 }
 
 function Test-IsRecycleBinOrTrashDirectoryName {
@@ -1041,7 +1054,8 @@ function Set-DatabaseFileRecord {
     $isDest = $Database["DestinationFiles"].ContainsKey($normFile)
     if (-not $isDest -and -not [string]::IsNullOrWhiteSpace($ReferenceRoot)) {
         $normRef = Get-NormalizedPath -Path $ReferenceRoot
-        if ($normFile.StartsWith($normRef + "\", [System.StringComparison]::OrdinalIgnoreCase) -or
+        $sepStr = [string][System.IO.Path]::DirectorySeparatorChar
+        if ($normFile.StartsWith($normRef + $sepStr, [System.StringComparison]::OrdinalIgnoreCase) -or
             $normDir.Equals($normRef, [System.StringComparison]::OrdinalIgnoreCase)) {
             $isDest = $true
         }
@@ -1077,7 +1091,7 @@ function Set-DatabaseFileRecord {
             $existingRec.ContainsKey("LastWriteTimeUtcTicks") -and ($existingRec["LastWriteTimeUtcTicks"] -eq $FileItem.LastWriteTimeUtc.Ticks)
         )
         if ($sameState) {
-            foreach ($preservedKey in @("Sha256", "PayloadSha256", "PerceptualHash", "PhotoDateIso", "DateSource", "LastAction", "TargetPath")) {
+            foreach ($preservedKey in @("Sha256", "PayloadSha256", "PerceptualHash", "PhotoDateIso", "DateSource", "LastAction", "TargetPath", "Tags", "TaggedAtUtc", "TagProviderModel")) {
                 if ($existingRec.ContainsKey($preservedKey) -and $null -ne $existingRec[$preservedKey]) {
                     $newRec[$preservedKey] = $existingRec[$preservedKey]
                 }
@@ -1478,6 +1492,9 @@ function Sync-DestinationMonthDirectory {
         $cachedSha = $null
         $cachedPayloadSha = $null
         $cachedPerceptualHash = $null
+        $cachedTags = $null
+        $cachedTaggedAtUtc = $null
+        $cachedTagProviderModel = $null
         if ($dbDestFiles.ContainsKey($normDf)) {
             $prevRec = $dbDestFiles[$normDf]
             if ($prevRec["Length"] -eq $df.Length -and $prevRec["LastWriteTimeUtcTicks"] -eq $df.LastWriteTimeUtc.Ticks) {
@@ -1490,10 +1507,19 @@ function Sync-DestinationMonthDirectory {
                 if ($prevRec.ContainsKey("PerceptualHash") -and -not [string]::IsNullOrWhiteSpace($prevRec["PerceptualHash"])) {
                     $cachedPerceptualHash = [string]$prevRec["PerceptualHash"]
                 }
+                if ($prevRec.ContainsKey("Tags") -and $null -ne $prevRec["Tags"]) {
+                    $cachedTags = $prevRec["Tags"]
+                }
+                if ($prevRec.ContainsKey("TaggedAtUtc") -and -not [string]::IsNullOrWhiteSpace([string]$prevRec["TaggedAtUtc"])) {
+                    $cachedTaggedAtUtc = [string]$prevRec["TaggedAtUtc"]
+                }
+                if ($prevRec.ContainsKey("TagProviderModel") -and -not [string]::IsNullOrWhiteSpace([string]$prevRec["TagProviderModel"])) {
+                    $cachedTagProviderModel = [string]$prevRec["TagProviderModel"]
+                }
             }
         }
 
-        $dbDestFiles[$normDf] = @{
+        $newDestRec = @{
             Name                  = $df.Name
             DirectoryPath         = $normMonthDir
             Length                = [long]$df.Length
@@ -1502,6 +1528,10 @@ function Sync-DestinationMonthDirectory {
             PayloadSha256         = $cachedPayloadSha
             PerceptualHash        = $cachedPerceptualHash
         }
+        if ($null -ne $cachedTags) { $newDestRec["Tags"] = $cachedTags }
+        if (-not [string]::IsNullOrWhiteSpace($cachedTaggedAtUtc)) { $newDestRec["TaggedAtUtc"] = $cachedTaggedAtUtc }
+        if (-not [string]::IsNullOrWhiteSpace($cachedTagProviderModel)) { $newDestRec["TagProviderModel"] = $cachedTagProviderModel }
+        $dbDestFiles[$normDf] = $newDestRec
 
         $monthEntries.Add([PSCustomObject]@{
             FullName = $normDf
@@ -1582,5 +1612,297 @@ function Update-DirectoryHashesOnDisk {
         else {
             $Database["DestinationDirectories"].Remove($dstDir)
         }
+    }
+}
+
+function Test-ExifToolExecutable {
+    <#
+    .SYNOPSIS
+        Verifies that an ExifTool binary path exists and can execute without OS loader errors.
+    #>
+    param([Parameter(Mandatory = $true)][string]$BinaryPath)
+
+    $prevEap = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $verOutput = & $BinaryPath -ver 2>$null
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace(($verOutput -join ""))) {
+            return $true
+        }
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $ErrorActionPreference = $prevEap
+    }
+    return $false
+}
+
+function Resolve-ExifToolBinary {
+    <#
+    .SYNOPSIS
+        Locates a working ExifTool executable from parameter, PATH, or common Windows/Linux install paths.
+        Returns $null if no working binary is available.
+    #>
+    param([string]$ConfiguredPath = "exiftool")
+
+    $candidates = [System.Collections.Generic.List[string]]::new()
+
+    $cmd = Get-Command -Name $ConfiguredPath -ErrorAction SilentlyContinue
+    if ($null -ne $cmd -and $cmd.Source) {
+        $candidates.Add($cmd.Source)
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ConfiguredPath) -and (Test-Path -LiteralPath $ConfiguredPath -PathType Leaf)) {
+        $candidates.Add((Resolve-Path -LiteralPath $ConfiguredPath).Path)
+    }
+
+    $fallbackPaths = [System.Collections.Generic.List[string]]::new()
+    if ($IsWindows) {
+        if ($env:LOCALAPPDATA) {
+            $fallbackPaths.Add((Join-Path -Path $env:LOCALAPPDATA -ChildPath "Microsoft\WinGet\Links\exiftool.exe"))
+            $fallbackPaths.Add((Join-Path -Path $env:LOCALAPPDATA -ChildPath "Programs\ExifToolGUI\exiftool.exe"))
+        }
+        $fallbackPaths.Add("C:\Windows\exiftool.exe")
+    }
+    else {
+        $fallbackPaths.Add("/usr/bin/exiftool")
+        $fallbackPaths.Add("/usr/local/bin/exiftool")
+    }
+
+    foreach ($fp in $fallbackPaths) {
+        if ($fp -and (Test-Path -LiteralPath $fp -PathType Leaf)) {
+            $candidates.Add($fp)
+        }
+    }
+
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if (Test-ExifToolExecutable -BinaryPath $candidate) {
+            return $candidate
+        }
+    }
+
+    return $null
+}
+
+function Extract-EmbeddedJpegBytesFromRaw {
+    <#
+    .SYNOPSIS
+        Extracts the largest valid embedded JPEG preview byte array from a RAW/TIFF/DNG file,
+        using ExifTool (-PreviewImage / -JpgFromRaw) first and falling back to SOI/EOI binary scanning.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter()][string]$ExifToolBinary = ""
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExifToolBinary)) {
+        foreach ($previewTag in @("-PreviewImage", "-JpgFromRaw", "-ThumbnailImage")) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = $ExifToolBinary
+            $psi.ArgumentList.Add("-b")
+            $psi.ArgumentList.Add($previewTag)
+            $psi.ArgumentList.Add($FilePath)
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+
+            $proc = $null
+            try {
+                $proc = [System.Diagnostics.Process]::Start($psi)
+                $ms = [System.IO.MemoryStream]::new()
+                try {
+                    $proc.StandardOutput.BaseStream.CopyTo($ms)
+                    $proc.WaitForExit(15000) | Out-Null
+                    $bytes = $ms.ToArray()
+                    if ($bytes.Length -ge 2048 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xD8) {
+                        return ,$bytes
+                    }
+                }
+                finally {
+                    $ms.Dispose()
+                }
+            }
+            catch {
+                # Fall through to next tag or binary scanner
+            }
+            finally {
+                if ($null -ne $proc) { $proc.Dispose() }
+            }
+        }
+    }
+
+    # Binary SOI/EOI fallback scanner
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+        $bestStart = -1
+        $bestLen = 0
+        $searchIdx = 0
+
+        while ($searchIdx -lt ($bytes.Length - 4)) {
+            $ffPos = [Array]::IndexOf($bytes, [byte]0xFF, $searchIdx)
+            if ($ffPos -lt 0 -or ($ffPos + 3) -ge $bytes.Length) { break }
+            $searchIdx = $ffPos + 1
+
+            if ($bytes[$ffPos + 1] -eq 0xD8 -and $bytes[$ffPos + 2] -eq 0xFF -and $bytes[$ffPos + 3] -ge 0xC0 -and $bytes[$ffPos + 3] -le 0xFE) {
+                $searchIdx = $ffPos + 2
+                $eoiSearch = $ffPos + 4
+                while ($eoiSearch -lt $bytes.Length) {
+                    $d9Pos = [Array]::IndexOf($bytes, [byte]0xD9, $eoiSearch)
+                    if ($d9Pos -lt 0) { $searchIdx = $bytes.Length; break }
+                    if ($bytes[$d9Pos - 1] -eq 0xFF) {
+                        $candLen = ($d9Pos - $ffPos) + 1
+                        if ($candLen -gt $bestLen -and $candLen -ge 2048 -and (Test-IsStandardJpegStream -Buffer $bytes -Start $ffPos -Length $candLen)) {
+                            $bestStart = $ffPos
+                            $bestLen = $candLen
+                        }
+                        $searchIdx = $d9Pos + 1
+                        break
+                    }
+                    $eoiSearch = $d9Pos + 1
+                }
+            }
+        }
+
+        if ($bestStart -ge 0 -and $bestLen -gt 0) {
+            $slice = [byte[]]::new($bestLen)
+            [Array]::Copy($bytes, $bestStart, $slice, 0, $bestLen)
+            return ,$slice
+        }
+    }
+    catch {
+        return $null
+    }
+
+    return $null
+}
+
+function Get-ResizedImageBase64 {
+    <#
+    .SYNOPSIS
+        Loads a raster image or extracts an embedded JPEG preview from a RAW image,
+        optionally resizes it in memory so the longest edge <= MaxDimension (default 1024px),
+        and returns a PSCustomObject with Base64, MimeType, ByteLength, and Source.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter()][int]$MaxDimension = 1024,
+        [Parameter()][int]$JpegQuality = 85,
+        [Parameter()][string]$ExifToolBinary = ""
+    )
+
+    $ext = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
+    $rawExts = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
+
+    [byte[]]$sourceBytes = $null
+    $sourceKind = "Direct"
+
+    if ($ext -in $rawExts) {
+        $sourceBytes = Extract-EmbeddedJpegBytesFromRaw -FilePath $FilePath -ExifToolBinary $ExifToolBinary
+        $sourceKind = "RawEmbeddedPreview"
+        if ($null -eq $sourceBytes -or $sourceBytes.Length -eq 0) {
+            return $null
+        }
+    }
+    else {
+        $sourceBytes = [System.IO.File]::ReadAllBytes($FilePath)
+    }
+
+    $mimeType = switch ($ext) {
+        ".png"  { "image/png" }
+        ".webp" { "image/webp" }
+        default { "image/jpeg" }
+    }
+
+    # Try in-memory resize via System.Drawing on Windows (or where supported)
+    $resizedBytes = $null
+    if ($IsWindows -and $MaxDimension -gt 0) {
+        try {
+            Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
+            $lockTarget = [System.Drawing.Bitmap]
+            $lockTaken = $false
+            try {
+                [System.Threading.Monitor]::TryEnter($lockTarget, 30000, [ref]$lockTaken)
+                if ($lockTaken) {
+                    $inMs = [System.IO.MemoryStream]::new($sourceBytes)
+                    try {
+                        $img = [System.Drawing.Image]::FromStream($inMs, $false, $false)
+                        try {
+                            $w = $img.Width
+                            $h = $img.Height
+                            $longest = [Math]::Max($w, $h)
+                            if ($longest -gt $MaxDimension -or $mimeType -ne "image/jpeg") {
+                                $scale = if ($longest -gt $MaxDimension) { [double]$MaxDimension / [double]$longest } else { 1.0 }
+                                $newW = [Math]::Max(1, [int][Math]::Round($w * $scale))
+                                $newH = [Math]::Max(1, [int][Math]::Round($h * $scale))
+
+                                $bmp = [System.Drawing.Bitmap]::new($newW, $newH)
+                                try {
+                                    $g = [System.Drawing.Graphics]::FromImage($bmp)
+                                    try {
+                                        $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                                        $g.DrawImage($img, 0, 0, $newW, $newH)
+                                    }
+                                    finally {
+                                        $g.Dispose()
+                                    }
+
+                                    $outMs = [System.IO.MemoryStream]::new()
+                                    try {
+                                        $jpegCodec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() |
+                                            Where-Object { $_.MimeType -eq "image/jpeg" } |
+                                            Select-Object -First 1
+                                        if ($null -ne $jpegCodec) {
+                                            $encParams = [System.Drawing.Imaging.EncoderParameters]::new(1)
+                                            $encParams.Param[0] = [System.Drawing.Imaging.EncoderParameter]::new(
+                                                [System.Drawing.Imaging.Encoder]::Quality,
+                                                [long]$JpegQuality
+                                            )
+                                            $bmp.Save($outMs, $jpegCodec, $encParams)
+                                            $encParams.Dispose()
+                                        }
+                                        else {
+                                            $bmp.Save($outMs, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+                                        }
+                                        $resizedBytes = $outMs.ToArray()
+                                        $mimeType = "image/jpeg"
+                                    }
+                                    finally {
+                                        $outMs.Dispose()
+                                    }
+                                }
+                                finally {
+                                    $bmp.Dispose()
+                                }
+                            }
+                        }
+                        finally {
+                            $img.Dispose()
+                        }
+                    }
+                    finally {
+                        $inMs.Dispose()
+                    }
+                }
+            }
+            finally {
+                if ($lockTaken) {
+                    [System.Threading.Monitor]::Exit($lockTarget)
+                }
+            }
+        }
+        catch {
+            $resizedBytes = $null
+        }
+    }
+
+    $finalBytes = if ($null -ne $resizedBytes -and $resizedBytes.Length -gt 0) { $resizedBytes } else { $sourceBytes }
+    return [PSCustomObject]@{
+        Base64     = [Convert]::ToBase64String($finalBytes)
+        MimeType   = $mimeType
+        ByteLength = $finalBytes.Length
+        Source     = $sourceKind
     }
 }

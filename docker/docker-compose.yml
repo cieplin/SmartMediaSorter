@@ -1,0 +1,73 @@
+services:
+  # Optional: Local llama.cpp Vulkan vision server for PC with AMD Radeon RX 9070 XT (16 GB VRAM)
+  # Start with: docker compose --profile pc-gpu up -d llama-gpu
+  llama-gpu:
+    image: ghcr.io/ggml-org/llama.cpp:server-vulkan
+    profiles: ["pc-gpu"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    devices:
+      - /dev/dri:/dev/dri
+    volumes:
+      - llama_models:/models:ro
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-m"
+      - "/models/${LLAMA_VISION_MODEL_FILE:-Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf}"
+      - "--mmproj"
+      - "/models/${LLAMA_VISION_MMPROJ_FILE:-mmproj-Qwen2.5-VL-7B-Instruct-f16.gguf}"
+      - "-ngl"
+      - "99"
+      - "-c"
+      - "4096"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          memory: 14G
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # On-demand runner for NAS UGREEN DXP4800 Plus (or Linux PC)
+  # Run with: docker compose --profile runner run --rm tagger -Path /photos -RoutingMode CloudWithLocalFallback
+  tagger:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    profiles: ["runner"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+      SMARTMEDIA_BUDGET_SUBSCRIPTION: ${SMARTMEDIA_BUDGET_SUBSCRIPTION:-}
+      SMARTMEDIA_BQ_BILLING_TABLE: ${SMARTMEDIA_BQ_BILLING_TABLE:-}
+    volumes:
+      - "${PHOTOS_HOST_PATH:-/volume1/Pictures}:/photos"
+      - "${GCP_KEYS_HOST_PATH:-./keys}:/keys:ro"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 2G
+
+volumes:
+  llama_models:
