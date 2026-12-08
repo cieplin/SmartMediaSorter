@@ -194,9 +194,19 @@ $env:SMARTMEDIA_BUDGET_SUBSCRIPTION = "projects/moj-projekt/subscriptions/billin
 2. W **Google Cloud Console -> Billing -> Budgets & alerts** utwórz budżet na **Wszystkie projekty**, kwota `10 USD` (miesięcznie), w filtrze kredytów wybierz **Exclude discounts & promotions** (aby raportować koszt brutto schodzący z Twojego kredytu AI Pro) i podepnij temat Pub/Sub `billing-spend`. Google co ok. 20 minut wyśle tam aktualne łączne zużycie `costAmount`.
 3. W **IAM & Admin -> Service Accounts** utwórz konto serwisowe np. `billing-reader`, nadaj mu wyłącznie rolę `Pub/Sub Subscriber` na subskrypcji `billing-spend-sub`, pobierz klucz JSON i wskaż go w `GOOGLE_APPLICATION_CREDENTIALS`.
 
-### Uruchamianie przez Docker (`docker/docker-compose.yml`)
+### Uruchamianie lokalnego serwera GPU (Windows 11 + RX 9070 XT) oraz Dockera (`docker/docker-compose.yml`)
+- **Windows 11 (Radeon RX 9070 XT — natywny Vulkan, bez Dockera):** Docker Desktop na Windows (WSL2) nie udostępnia urządzenia `/dev/dri`, dlatego na Windowsie uruchom natywny serwer Vulkan (działa najszybciej na RDNA 4):
+```powershell
+# Jednorazowa instalacja oficjalnej kompilacji Vulkan:
+winget install ggml.llamacpp
+
+# Uruchomienie serwera wizyjnego na RX 9070 XT (otwórz nowy terminal po instalacji):
+llama-server -hf ggml-org/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M --host 127.0.0.1 --port 8080 -ngl 99 -c 4096
+# (alternatywnie: -hf ggml-org/gemma-3-12b-it-GGUF:Q4_K_M)
+```
+- **Linux / NAS UGREEN DXP4800 Plus (Docker Compose):**
 ```bash
-# Serwer llama.cpp Vulkan na PC z Radeon RX 9070 XT:
+# Serwer llama.cpp Vulkan na hoście Linux (wymaga /dev/dri):
 docker compose -f docker/docker-compose.yml --profile pc-gpu up -d llama-gpu
 
 # Uruchomienie taggera na żądanie (np. na NAS UGREEN DXP4800 Plus):
