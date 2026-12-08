@@ -1574,17 +1574,26 @@ function Start-ExifToolStayOpenSession {
     $psi.CreateNoWindow = $true
 
     $proc = [System.Diagnostics.Process]::Start($psi)
+    # Drain StandardError continuously so ExifTool warnings cannot fill the OS pipe buffer
+    # (4 KB on Windows) and deadlock -stay_open before {readyN} is written to StandardOutput.
+    $stderrDrainTask = $proc.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
     return [PSCustomObject]@{
-        Process    = $proc
-        CommandSeq = 0
+        Process         = $proc
+        StderrDrainTask = $stderrDrainTask
+        CommandSeq      = 0
     }
 }
 
 function Invoke-ExifToolStayOpenCommand {
     param(
         [Parameter(Mandatory = $true)][PSCustomObject]$Session,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [Parameter()][int]$TimeoutSeconds = 60
     )
+
+    if ($null -eq $Session -or $null -eq $Session.Process -or $Session.Process.HasExited) {
+        throw "ExifTool stay_open process is not running."
+    }
 
     $Session.CommandSeq++
     $seq = $Session.CommandSeq
@@ -1596,9 +1605,22 @@ function Invoke-ExifToolStayOpenCommand {
     $Session.Process.StandardInput.WriteLine("-execute$seq")
     $Session.Process.StandardInput.Flush()
 
+    $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $timeoutMs = [Math]::Max(5000, $TimeoutSeconds * 1000)
     $outputLines = [System.Collections.Generic.List[string]]::new()
+
     while ($true) {
-        $line = $Session.Process.StandardOutput.ReadLine()
+        $remainingMs = $timeoutMs - [int]$stopwatch.ElapsedMilliseconds
+        if ($remainingMs -le 0) {
+            throw "ExifTool stay_open command timed out after ${TimeoutSeconds}s (seq=$seq)."
+        }
+
+        $readTask = $Session.Process.StandardOutput.ReadLineAsync()
+        if (-not $readTask.Wait($remainingMs)) {
+            throw "ExifTool stay_open command timed out after ${TimeoutSeconds}s (seq=$seq)."
+        }
+
+        $line = $readTask.GetAwaiter().GetResult()
         if ($null -eq $line) {
             throw "ExifTool stay_open process terminated unexpectedly."
         }
@@ -1629,6 +1651,9 @@ function Stop-ExifToolStayOpenSession {
         try {
             if (-not $Session.Process.HasExited) { $Session.Process.Kill() }
         } catch {}
+        if ($null -ne $Session.PSObject.Properties["StderrDrainTask"] -and $null -ne $Session.StderrDrainTask) {
+            try { [void]$Session.StderrDrainTask.Wait(1000) } catch {}
+        }
         $Session.Process.Dispose()
     }
 }
@@ -2479,6 +2504,21 @@ try {
 
                 Update-TagDictionaryCounts -Dictionary $tagDictionary -Tags $finalTags
                 Write-SorterLog -Message "Tagged '$($unit.BaseName)' [$usedProviderLabel] (Raster=$($unit.RasterFiles.Count), RAW=$($unit.RawFiles.Count)): $tagListStr$protDisplay" -Level "TAGGED" -LogFile $LogPath
+
+                $totalTaggedSoFar = $stats.TaggedViaCloud + $stats.TaggedViaLocalGpu + $stats.TaggedViaNasFallback + $stats.PairSyncedWithoutAi
+                if ($totalTaggedSoFar -gt 0 -and ($totalTaggedSoFar % 50) -eq 0) {
+                    if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath) -and $dirsToRefresh.Count -gt 0) {
+                        $emptySrcDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        Update-DirectoryHashesOnDisk `
+                            -Database $sorterDb `
+                            -SourceDirsToRefresh $emptySrcDirs `
+                            -DestDirsToRefresh $dirsToRefresh
+                        Export-SorterDatabase -Database $sorterDb -DbFilePath $DatabasePath -LogFile $LogPath
+                        $dirsToRefresh.Clear()
+                    }
+                    Export-TagDictionary -Dictionary $tagDictionary -DictPath $TagsDictionaryPath -LogFile $LogPath
+                    Export-BudgetLedger -Ledger $budgetLedger -LedgerPath $BudgetLedgerPath -LogFile $LogPath
+                }
             }
             else {
                 Write-SorterLog -Message "WhatIf: Would tag '$($unit.BaseName)' [$usedProviderLabel]: $tagListStr$protDisplay" -Level "WHATIF" -LogFile $LogPath
@@ -2490,26 +2530,39 @@ try {
         }
         catch {
             $stats.Errors++
-            Write-SorterLog -Message "Error tagging '$($unit.BaseName)': $(Protect-SecretText $_.Exception.Message)" -Level "ERROR" -LogFile $LogPath
+            $errMsg = Protect-SecretText -Text $_.Exception.Message
+            Write-SorterLog -Message "Error tagging '$($unit.BaseName)': $errMsg" -Level "ERROR" -LogFile $LogPath
+
+            if (-not $WhatIfPreference -and ($null -eq $exifSession -or $null -eq $exifSession.Process -or $exifSession.Process.HasExited -or $errMsg -match 'ExifTool stay_open')) {
+                Stop-ExifToolStayOpenSession -Session $exifSession
+                try {
+                    $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool
+                    Write-SorterLog -Message "Restarted ExifTool stay_open session after error." -Level "WARN" -LogFile $LogPath
+                }
+                catch {
+                    $exifSession = $null
+                    Write-SorterLog -Message "Failed to restart ExifTool stay_open session: $($_.Exception.Message)" -Level "ERROR" -LogFile $LogPath
+                }
+            }
         }
     }
 }
 finally {
     Stop-ExifToolStayOpenSession -Session $exifSession
-}
 
-# Persist updated database, vocabulary dictionary, and budget ledger
-if (-not $WhatIfPreference) {
-    if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath) -and $dirsToRefresh.Count -gt 0) {
-        $emptySrcDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        Update-DirectoryHashesOnDisk `
-            -Database $sorterDb `
-            -SourceDirsToRefresh $emptySrcDirs `
-            -DestDirsToRefresh $dirsToRefresh
-        Export-SorterDatabase -Database $sorterDb -DbFilePath $DatabasePath -LogFile $LogPath
+    # Persist updated database, vocabulary dictionary, and budget ledger even if interrupted (Ctrl+C)
+    if (-not $WhatIfPreference) {
+        if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath) -and $dirsToRefresh.Count -gt 0) {
+            $emptySrcDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            Update-DirectoryHashesOnDisk `
+                -Database $sorterDb `
+                -SourceDirsToRefresh $emptySrcDirs `
+                -DestDirsToRefresh $dirsToRefresh
+            Export-SorterDatabase -Database $sorterDb -DbFilePath $DatabasePath -LogFile $LogPath
+        }
+        Export-TagDictionary -Dictionary $tagDictionary -DictPath $TagsDictionaryPath -LogFile $LogPath
+        Export-BudgetLedger -Ledger $budgetLedger -LedgerPath $BudgetLedgerPath -LogFile $LogPath
     }
-    Export-TagDictionary -Dictionary $tagDictionary -DictPath $TagsDictionaryPath -LogFile $LogPath
-    Export-BudgetLedger -Ledger $budgetLedger -LedgerPath $BudgetLedgerPath -LogFile $LogPath
 }
 
 $stats.CloudSpentMonthUsd = [double]$monthBudget["EffectiveSpentUsd"]

@@ -1712,16 +1712,26 @@ function Extract-EmbeddedJpegBytesFromRaw {
             $proc = $null
             try {
                 $proc = [System.Diagnostics.Process]::Start($psi)
+                # Drain stderr asynchronously so ExifTool warnings cannot fill the pipe buffer and deadlock stdout
+                $stderrDrainTask = $proc.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
                 $ms = [System.IO.MemoryStream]::new()
                 try {
-                    $proc.StandardOutput.BaseStream.CopyTo($ms)
-                    $proc.WaitForExit(15000) | Out-Null
+                    $copyTask = $proc.StandardOutput.BaseStream.CopyToAsync($ms)
+                    if (-not $copyTask.Wait(15000)) {
+                        try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
+                        continue
+                    }
+                    $proc.WaitForExit(5000) | Out-Null
+                    try { [void]$stderrDrainTask.Wait(1000) } catch {}
                     $bytes = $ms.ToArray()
                     if ($bytes.Length -ge 2048 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xD8) {
                         return ,$bytes
                     }
                 }
                 finally {
+                    try {
+                        if (-not $proc.HasExited) { $proc.Kill() }
+                    } catch {}
                     $ms.Dispose()
                 }
             }
