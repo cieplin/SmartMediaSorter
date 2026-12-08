@@ -159,6 +159,10 @@ param(
     [string]$RawWriteMode = "SidecarXmp",
 
     [Parameter()]
+    [ValidateSet("Auto", "FullName", "BaseName")]
+    [string]$RawSidecarNaming = "Auto",
+
+    [Parameter()]
     [bool]$PreserveFileModifyDate = $false,
 
     [Parameter()]
@@ -306,15 +310,93 @@ function Get-TagStemCandidate {
     return $s
 }
 
+$script:PeopleRootTagNames = @("people", "osoby", "faces", "twarze", "person", "osoba")
+
+function Test-IsPeopleRootTag {
+    param([AllowEmptyString()][string]$Tag)
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return $false }
+    $fold = Get-TagFoldKey -CleanTag ($Tag.Trim().ToLowerInvariant())
+    return ($fold -in $script:PeopleRootTagNames)
+}
+
+function Test-IsHierarchicalPeopleTag {
+    param([AllowEmptyString()][string]$Tag)
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return $false }
+    $trimmed = $Tag.Trim()
+    if ($trimmed -match '^(?i)(people|osoby|faces|twarze|person|osoba)\s*[|/\\]\s*(.+)$') {
+        return $true
+    }
+    return $false
+}
+
+function Get-PersonNamesFromHierarchicalTag {
+    param([AllowEmptyString()][string]$Tag)
+    $names = [System.Collections.Generic.List[string]]::new()
+    if ([string]::IsNullOrWhiteSpace($Tag)) { return @() }
+    $parts = @($Tag.Trim() -split '[|/\\]+' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($parts.Count -ge 2 -and (Test-IsPeopleRootTag -Tag $parts[0])) {
+        for ($i = 1; $i -lt $parts.Count; $i++) {
+            $names.Add($parts[$i])
+        }
+    }
+    return $names.ToArray()
+}
+
 function New-EmptyTagDictionary {
     param([string]$Lang = "pl")
+    $protected = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($root in $script:PeopleRootTagNames) { [void]$protected.Add($root) }
     return [ordered]@{
-        Version    = 1
-        Language   = $Lang
-        UpdatedUtc = [datetime]::UtcNow.ToString("o")
-        Aliases    = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-        Tags       = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+        Version             = 1
+        Language            = $Lang
+        UpdatedUtc          = [datetime]::UtcNow.ToString("o")
+        ProtectedPeopleTags = $protected
+        Aliases             = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+        Tags                = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
     }
+}
+
+function Register-ProtectedPeopleTag {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Dictionary,
+        [AllowEmptyString()][string]$TagValue
+    )
+    if ([string]::IsNullOrWhiteSpace($TagValue)) { return }
+    $clean = Format-CleanTag -RawTag $TagValue
+    if ([string]::IsNullOrWhiteSpace($clean)) { return }
+
+    [void]$Dictionary["ProtectedPeopleTags"].Add($clean)
+    $fold = Get-TagFoldKey -CleanTag $clean
+    if (-not [string]::IsNullOrWhiteSpace($fold)) {
+        [void]$Dictionary["ProtectedPeopleTags"].Add($fold)
+    }
+
+    # Remove from AI-reusable Tags dictionary so it is never injected into AI prompts
+    $keysToRemove = [System.Collections.Generic.List[string]]::new()
+    foreach ($k in $Dictionary["Tags"].Keys) {
+        if ($k.Equals($clean, [System.StringComparison]::OrdinalIgnoreCase) -or
+            (Get-TagFoldKey -CleanTag $k).Equals($fold, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $keysToRemove.Add($k)
+        }
+    }
+    foreach ($rk in $keysToRemove) {
+        $Dictionary["Tags"].Remove($rk)
+    }
+}
+
+function Test-IsTagProtectedOrForbiddenForAi {
+    param(
+        [AllowEmptyString()][string]$TagValue,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Dictionary
+    )
+    if ([string]::IsNullOrWhiteSpace($TagValue)) { return $false }
+    if ((Test-IsPeopleRootTag -Tag $TagValue) -or (Test-IsHierarchicalPeopleTag -Tag $TagValue)) {
+        return $true
+    }
+    $clean = Format-CleanTag -RawTag $TagValue
+    if ([string]::IsNullOrWhiteSpace($clean)) { return $false }
+    $fold = Get-TagFoldKey -CleanTag $clean
+    return ($Dictionary["ProtectedPeopleTags"].Contains($clean) -or $Dictionary["ProtectedPeopleTags"].Contains($fold))
 }
 
 function Import-TagDictionary {
@@ -335,6 +417,11 @@ function Import-TagDictionary {
         $parsed = ConvertFrom-Json -InputObject $raw
         if ($null -eq $parsed) { return $dict }
 
+        if ($null -ne $parsed.PSObject.Properties["ProtectedPeopleTags"] -and $null -ne $parsed.ProtectedPeopleTags) {
+            foreach ($pt in $parsed.ProtectedPeopleTags) {
+                Register-ProtectedPeopleTag -Dictionary $dict -TagValue ([string]$pt)
+            }
+        }
         if ($null -ne $parsed.PSObject.Properties["Aliases"] -and $null -ne $parsed.Aliases) {
             foreach ($p in $parsed.Aliases.PSObject.Properties) {
                 $k = Format-CleanTag -RawTag $p.Name
@@ -345,7 +432,7 @@ function Import-TagDictionary {
         if ($null -ne $parsed.PSObject.Properties["Tags"] -and $null -ne $parsed.Tags) {
             foreach ($p in $parsed.Tags.PSObject.Properties) {
                 $k = Format-CleanTag -RawTag $p.Name
-                if ($k) {
+                if ($k -and -not (Test-IsTagProtectedOrForbiddenForAi -TagValue $k -Dictionary $dict)) {
                     $cnt = 1
                     if ($null -ne $p.Value -and $null -ne $p.Value.PSObject.Properties["Count"]) {
                         $cnt = [int]$p.Value.Count
@@ -354,7 +441,7 @@ function Import-TagDictionary {
                         $cnt = [int]$p.Value
                     }
                     $dict["Tags"][$k] = @{
-                        Count      = [Math]::Max(1, $cnt)
+                        Count       = [Math]::Max(1, $cnt)
                         LastUsedUtc = if ($null -ne $p.Value -and $null -ne $p.Value.PSObject.Properties["LastUsedUtc"]) { [string]$p.Value.LastUsedUtc } else { [datetime]::UtcNow.ToString("o") }
                     }
                 }
@@ -382,7 +469,15 @@ function Export-TagDictionary {
         if ($parentDir -and -not (Test-Path -LiteralPath $parentDir -PathType Container)) {
             New-Item -Path $parentDir -ItemType Directory -Force -WhatIf:$false | Out-Null
         }
-        $json = ConvertTo-Json -InputObject $Dictionary -Depth 6
+        $serializable = [ordered]@{
+            Version             = $Dictionary["Version"]
+            Language            = $Dictionary["Language"]
+            UpdatedUtc          = $Dictionary["UpdatedUtc"]
+            ProtectedPeopleTags = @($Dictionary["ProtectedPeopleTags"] | Sort-Object)
+            Aliases             = $Dictionary["Aliases"]
+            Tags                = $Dictionary["Tags"]
+        }
+        $json = ConvertTo-Json -InputObject $serializable -Depth 6
         [System.IO.File]::WriteAllText($DictPath, $json, [System.Text.Encoding]::UTF8)
     }
     catch {
@@ -487,6 +582,9 @@ function Resolve-CanonicalTags {
         }
 
         $resFold = Get-TagFoldKey -CleanTag $resolved
+        if (-not $allowNew -and (Test-IsTagProtectedOrForbiddenForAi -TagValue $resolved -Dictionary $Dictionary)) {
+            return
+        }
         if (-not $seenFolded.Contains($resFold) -and $result.Count -lt $MaxCount) {
             [void]$seenFolded.Add($resFold)
             $result.Add($resolved)
@@ -495,12 +593,18 @@ function Resolve-CanonicalTags {
 
     if ($KeepExistingFirst) {
         foreach ($ex in $ExistingTags) {
+            if (Test-IsTagProtectedOrForbiddenForAi -TagValue $ex -Dictionary $Dictionary) {
+                continue
+            }
             & $addCanonical $ex $true
         }
     }
 
     foreach ($cand in $CandidateTags) {
         if ($result.Count -ge $MaxCount) { break }
+        if (Test-IsTagProtectedOrForbiddenForAi -TagValue $cand -Dictionary $Dictionary) {
+            continue
+        }
         & $addCanonical $cand (-not $OnlyVocabulary)
     }
 
@@ -514,6 +618,7 @@ function Update-TagDictionaryCounts {
     )
     $now = [datetime]::UtcNow.ToString("o")
     foreach ($t in $Tags) {
+        if (Test-IsTagProtectedOrForbiddenForAi -TagValue $t -Dictionary $Dictionary) { continue }
         $clean = Format-CleanTag -RawTag $t
         if ([string]::IsNullOrWhiteSpace($clean)) { continue }
         if ($Dictionary["Tags"].ContainsKey($clean)) {
@@ -1280,8 +1385,10 @@ function Invoke-LocalVisionTagging {
 function Get-BatchExistingPhotoTags {
     <#
     .SYNOPSIS
-        Reads existing XMP-dc:Subject, IPTC:Keywords, and EXIF:XPKeywords in batch using ExifTool
-        for both media files and their associated .xmp sidecars.
+        Reads existing XMP-dc:Subject, IPTC:Keywords, EXIF:XPKeywords, XMP-lr:HierarchicalSubject,
+        XMP-digiKam:TagsList, XMP-mwg-rs:RegionName, and XMP-iptcExt:PersonInImage in batch using ExifTool
+        for both media files and their associated .xmp sidecars, separating protected people/person-name
+        tags from regular thematic tags.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$ExifToolBinary,
@@ -1291,6 +1398,33 @@ function Get-BatchExistingPhotoTags {
     $tagMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
     if ($null -eq $TargetPaths -or $TargetPaths.Count -eq 0) {
         return $tagMap
+    }
+
+    $extractList = {
+        param([object]$val, [bool]$splitSemicolons)
+        $out = [System.Collections.Generic.List[string]]::new()
+        if ($null -eq $val) { return $out }
+        if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) {
+            foreach ($v in $val) {
+                $s = ([string]$v).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($s)) { $out.Add($s) }
+            }
+        }
+        else {
+            $rawStr = ([string]$val).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($rawStr)) {
+                if ($splitSemicolons) {
+                    foreach ($part in ($rawStr -split '[;,]+')) {
+                        $s = $part.Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($s)) { $out.Add($s) }
+                    }
+                }
+                else {
+                    $out.Add($rawStr)
+                }
+            }
+        }
+        return $out
     }
 
     # Process in chunks using an argfile so command-line length limits are never hit
@@ -1312,6 +1446,10 @@ function Get-BatchExistingPhotoTags {
             $argLines.Add("-XMP-dc:Subject")
             $argLines.Add("-IPTC:Keywords")
             $argLines.Add("-EXIF:XPKeywords")
+            $argLines.Add("-XMP-lr:HierarchicalSubject")
+            $argLines.Add("-XMP-digiKam:TagsList")
+            $argLines.Add("-XMP-mwg-rs:RegionName")
+            $argLines.Add("-XMP-iptcExt:PersonInImage")
             foreach ($p in $chunk) {
                 $argLines.Add($p)
             }
@@ -1337,31 +1475,73 @@ function Get-BatchExistingPhotoTags {
                     foreach ($item in $items) {
                         if ($null -eq $item -or $null -eq $item.PSObject.Properties["SourceFile"]) { continue }
                         $norm = Get-NormalizedPath -Path ([string]$item.SourceFile)
-                        $found = [System.Collections.Generic.List[string]]::new()
-                        $seen  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-                        foreach ($propName in @("Subject", "Keywords", "XPKeywords")) {
-                            if ($null -eq $item.PSObject.Properties[$propName]) { continue }
-                            $val = $item.$propName
-                            if ($null -eq $val) { continue }
+                        $detectedPeople     = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        $protectedHierList  = [System.Collections.Generic.List[string]]::new()
+                        $seenHier           = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        $protectedFlatList  = [System.Collections.Generic.List[string]]::new()
+                        $seenProtFlat       = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        $normalList         = [System.Collections.Generic.List[string]]::new()
+                        $seenNormal         = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-                            $pieces = if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) {
-                                @($val | ForEach-Object { [string]$_ })
+                        # 1. Explicit face/person metadata fields
+                        foreach ($personProp in @("RegionName", "PersonInImage")) {
+                            if ($null -eq $item.PSObject.Properties[$personProp]) { continue }
+                            $vals = & $extractList $item.$personProp $false
+                            foreach ($pv in $vals) {
+                                [void]$detectedPeople.Add($pv)
+                                [void]$detectedPeople.Add((Get-TagFoldKey -CleanTag $pv.ToLowerInvariant()))
                             }
-                            else {
-                                @(([string]$val) -split '[;,]+')
-                            }
+                        }
 
-                            foreach ($piece in $pieces) {
-                                $clean = Format-CleanTag -RawTag $piece
-                                if ($clean -and -not $seen.Contains($clean)) {
-                                    [void]$seen.Add($clean)
-                                    $found.Add($clean)
+                        # 2. Hierarchical subject / digiKam TagsList
+                        foreach ($hierProp in @("HierarchicalSubject", "TagsList")) {
+                            if ($null -eq $item.PSObject.Properties[$hierProp]) { continue }
+                            $vals = & $extractList $item.$hierProp $false
+                            foreach ($hv in $vals) {
+                                if ((Test-IsHierarchicalPeopleTag -Tag $hv) -or (Test-IsPeopleRootTag -Tag $hv)) {
+                                    if ($seenHier.Add($hv)) { $protectedHierList.Add($hv) }
+                                    foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $hv)) {
+                                        [void]$detectedPeople.Add($pn)
+                                        [void]$detectedPeople.Add((Get-TagFoldKey -CleanTag $pn.ToLowerInvariant()))
+                                    }
                                 }
                             }
                         }
 
-                        $tagMap[$norm] = @($found.ToArray())
+                        # 3. Flat keyword fields (Subject, Keywords, XPKeywords)
+                        foreach ($propName in @("Subject", "Keywords", "XPKeywords")) {
+                            if ($null -eq $item.PSObject.Properties[$propName]) { continue }
+                            $vals = & $extractList $item.$propName ($propName -eq "XPKeywords")
+                            foreach ($rawPiece in $vals) {
+                                if (Test-IsHierarchicalPeopleTag -Tag $rawPiece) {
+                                    if ($seenHier.Add($rawPiece)) { $protectedHierList.Add($rawPiece) }
+                                    foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $rawPiece)) {
+                                        [void]$detectedPeople.Add($pn)
+                                        [void]$detectedPeople.Add((Get-TagFoldKey -CleanTag $pn.ToLowerInvariant()))
+                                    }
+                                    continue
+                                }
+
+                                $fold = Get-TagFoldKey -CleanTag $rawPiece.ToLowerInvariant()
+                                if ((Test-IsPeopleRootTag -Tag $rawPiece) -or $detectedPeople.Contains($rawPiece) -or $detectedPeople.Contains($fold)) {
+                                    if ($seenProtFlat.Add($rawPiece)) { $protectedFlatList.Add($rawPiece) }
+                                    continue
+                                }
+
+                                $clean = Format-CleanTag -RawTag $rawPiece
+                                if ($clean -and $seenNormal.Add($clean)) {
+                                    $normalList.Add($clean)
+                                }
+                            }
+                        }
+
+                        $tagMap[$norm] = [PSCustomObject]@{
+                            NormalTags                = @($normalList.ToArray())
+                            ProtectedFlatTags         = @($protectedFlatList.ToArray())
+                            ProtectedHierarchicalTags = @($protectedHierList.ToArray())
+                            DetectedPeopleNames       = @($detectedPeople | Sort-Object)
+                        }
                     }
                 }
             }
@@ -1453,15 +1633,89 @@ function Stop-ExifToolStayOpenSession {
     }
 }
 
+function Resolve-RawSidecarXmpPath {
+    <#
+    .SYNOPSIS
+        Resolves the sidecar XMP path for a RAW file, supporting both "<FullName>.xmp"
+        (e.g. "2026-11-01_125805_000.orf.xmp", used by digiKam/darktable/Immich) and
+        "<BaseName>.xmp" (e.g. "2026-11-01_125805_000.xmp", used by Lightroom/ON1).
+        Always reuses an existing sidecar if present.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$RawFilePath,
+        [Parameter()][string]$NamingMode = "Auto"
+    )
+
+    $dir      = Split-Path -Path $RawFilePath -Parent
+    $stem     = [System.IO.Path]::GetFileNameWithoutExtension($RawFilePath)
+    $fullXmp  = $RawFilePath + ".xmp"
+    $stemXmp  = Join-Path -Path $dir -ChildPath ($stem + ".xmp")
+
+    if (Test-Path -LiteralPath $fullXmp -PathType Leaf) {
+        return (Get-NormalizedPath -Path $fullXmp)
+    }
+    if (Test-Path -LiteralPath $stemXmp -PathType Leaf) {
+        return (Get-NormalizedPath -Path $stemXmp)
+    }
+
+    if ($NamingMode -eq "FullName") {
+        return (Get-NormalizedPath -Path $fullXmp)
+    }
+    if ($NamingMode -eq "BaseName") {
+        return (Get-NormalizedPath -Path $stemXmp)
+    }
+
+    # Auto mode: match existing convention in the same directory if any *.<ext>.xmp files exist
+    $existingDoubleExt = @(
+        Get-ChildItem -LiteralPath $dir -Filter "*.*.xmp" -File -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    )
+    if ($existingDoubleExt.Count -gt 0) {
+        return (Get-NormalizedPath -Path $fullXmp)
+    }
+
+    return (Get-NormalizedPath -Path $stemXmp)
+}
+
 function Write-TagsToPhotoFile {
     param(
         [Parameter(Mandatory = $true)][PSCustomObject]$ExifSession,
         [Parameter(Mandatory = $true)][string]$FilePath,
         [Parameter(Mandatory = $true)][string[]]$Tags,
+        [Parameter()][AllowNull()][AllowEmptyCollection()][string[]]$ProtectedFlatTags = @(),
+        [Parameter()][AllowNull()][AllowEmptyCollection()][string[]]$ProtectedHierarchicalTags = @(),
         [Parameter(Mandatory = $true)][bool]$IsRawFile,
         [Parameter(Mandatory = $true)][string]$RawWriteMode,
+        [Parameter()][string]$RawSidecarNaming = "Auto",
         [Parameter(Mandatory = $true)][bool]$PreserveModifyDate
     )
+
+    # Combine protected people tags (preserved verbatim) + AI thematic tags without duplicates
+    $allFlatTags = [System.Collections.Generic.List[string]]::new()
+    $seenFlat    = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($pt in @($ProtectedFlatTags)) {
+        if (-not [string]::IsNullOrWhiteSpace($pt) -and $seenFlat.Add($pt)) {
+            $allFlatTags.Add($pt)
+        }
+    }
+    foreach ($t in @($Tags)) {
+        if (-not [string]::IsNullOrWhiteSpace($t) -and $seenFlat.Add($t)) {
+            $allFlatTags.Add($t)
+        }
+    }
+
+    $allHierTags = [System.Collections.Generic.List[string]]::new()
+    $seenHier    = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($ht in @($ProtectedHierarchicalTags)) {
+        if (-not [string]::IsNullOrWhiteSpace($ht) -and $seenHier.Add($ht)) {
+            $allHierTags.Add($ht)
+        }
+    }
+    foreach ($t in @($Tags)) {
+        if (-not [string]::IsNullOrWhiteSpace($t) -and $seenHier.Add($t)) {
+            $allHierTags.Add($t)
+        }
+    }
 
     $args = [System.Collections.Generic.List[string]]::new()
     $args.Add("-charset")
@@ -1471,24 +1725,24 @@ function Write-TagsToPhotoFile {
     $args.Add("-codedcharacterset=utf8")
 
     if ($IsRawFile -and $RawWriteMode -eq "SidecarXmp") {
-        $dir = Split-Path -Path $FilePath -Parent
-        $stem = [System.IO.Path]::GetFileNameWithoutExtension($FilePath)
-        $xmpPath = Join-Path -Path $dir -ChildPath ($stem + ".xmp")
+        $xmpPath = Resolve-RawSidecarXmpPath -RawFilePath $FilePath -NamingMode $RawSidecarNaming
 
-        # Update existing .xmp in-place (preserving ON1/Lightroom edits) or create clean XMP sidecar
+        # Update existing .xmp in-place (preserving ON1/Lightroom/digiKam edits, face regions & People hierarchy)
         $args.Add("-overwrite_original")
         if ($PreserveModifyDate) { $args.Add("-P") }
         $args.Add("-XMP-dc:Subject=")
         $args.Add("-XMP-lr:HierarchicalSubject=")
-        foreach ($t in $Tags) {
+        foreach ($t in $allFlatTags) {
             $args.Add("-XMP-dc:Subject=$t")
-            $args.Add("-XMP-lr:HierarchicalSubject=$t")
+        }
+        foreach ($ht in $allHierTags) {
+            $args.Add("-XMP-lr:HierarchicalSubject=$ht")
         }
         $args.Add($xmpPath)
 
         [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
         return [PSCustomObject]@{
-            ModifiedPath = (Get-NormalizedPath -Path $xmpPath)
+            ModifiedPath = $xmpPath
             IsSidecar    = $true
         }
     }
@@ -1498,11 +1752,15 @@ function Write-TagsToPhotoFile {
         $args.Add("-XMP-dc:Subject=")
         $args.Add("-IPTC:Keywords=")
         $args.Add("-EXIF:XPKeywords=")
-        foreach ($t in $Tags) {
+        $args.Add("-XMP-lr:HierarchicalSubject=")
+        foreach ($t in $allFlatTags) {
             $args.Add("-XMP-dc:Subject=$t")
             $args.Add("-IPTC:Keywords=$t")
         }
-        $args.Add("-EXIF:XPKeywords=$($Tags -join ';')")
+        foreach ($ht in $allHierTags) {
+            $args.Add("-XMP-lr:HierarchicalSubject=$ht")
+        }
+        $args.Add("-EXIF:XPKeywords=$($allFlatTags -join ';')")
         $args.Add($FilePath)
 
         [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
@@ -1791,7 +2049,7 @@ if ($photoUnits.Count -eq 0) {
     return
 }
 
-# Batch-read existing tags from media files and any existing .xmp sidecars
+# Batch-read existing tags from media files and any existing .xmp sidecars (both <FullName>.xmp and <BaseName>.xmp)
 $pathsToReadTags = [System.Collections.Generic.List[string]]::new()
 $seenReadPaths   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
@@ -1799,26 +2057,51 @@ foreach ($unit in $photoUnits) {
     foreach ($rf in $unit.RasterFiles) {
         $norm = Get-NormalizedPath -Path $rf.FullName
         if ($seenReadPaths.Add($norm)) { $pathsToReadTags.Add($norm) }
+        $jpgSidecar = Get-NormalizedPath -Path ($rf.FullName + ".xmp")
+        if ((Test-Path -LiteralPath $jpgSidecar -PathType Leaf) -and $seenReadPaths.Add($jpgSidecar)) {
+            $pathsToReadTags.Add($jpgSidecar)
+        }
     }
     foreach ($rawf in $unit.RawFiles) {
         $norm = Get-NormalizedPath -Path $rawf.FullName
         if ($seenReadPaths.Add($norm)) { $pathsToReadTags.Add($norm) }
-        $xmpPath = Get-NormalizedPath -Path (Join-Path -Path $rawf.DirectoryName -ChildPath ($unit.BaseName + ".xmp"))
-        if ((Test-Path -LiteralPath $xmpPath -PathType Leaf) -and $seenReadPaths.Add($xmpPath)) {
-            $pathsToReadTags.Add($xmpPath)
+        foreach ($candXmp in @(($rawf.FullName + ".xmp"), (Join-Path -Path $rawf.DirectoryName -ChildPath ($unit.BaseName + ".xmp")))) {
+            $normXmp = Get-NormalizedPath -Path $candXmp
+            if ((Test-Path -LiteralPath $normXmp -PathType Leaf) -and $seenReadPaths.Add($normXmp)) {
+                $pathsToReadTags.Add($normXmp)
+            }
         }
     }
 }
 
 $existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray()
 
-# Seed tag dictionary with any existing tags found in the library
+# Pass 1: Register ALL detected people/person-name tags across the library as ProtectedPeopleTags
+# so AI can NEVER invent or reuse them on other photos.
 foreach ($k in $existingTagMap.Keys) {
-    foreach ($t in $existingTagMap[$k]) {
-        if (-not $tagDictionary["Tags"].ContainsKey($t)) {
-            $tagDictionary["Tags"][$t] = @{
-                Count       = 1
-                LastUsedUtc = [datetime]::UtcNow.ToString("o")
+    $entry = $existingTagMap[$k]
+    foreach ($pn in $entry.DetectedPeopleNames) {
+        Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn
+    }
+    foreach ($pf in $entry.ProtectedFlatTags) {
+        Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pf
+    }
+    foreach ($ph in $entry.ProtectedHierarchicalTags) {
+        foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $ph)) {
+            Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn
+        }
+    }
+}
+
+# Pass 2: Seed AI-reusable tag dictionary ONLY with non-protected thematic tags
+foreach ($k in $existingTagMap.Keys) {
+    foreach ($t in $existingTagMap[$k].NormalTags) {
+        if (-not (Test-IsTagProtectedOrForbiddenForAi -TagValue $t -Dictionary $tagDictionary)) {
+            if (-not $tagDictionary["Tags"].ContainsKey($t)) {
+                $tagDictionary["Tags"][$t] = @{
+                    Count       = 1
+                    LastUsedUtc = [datetime]::UtcNow.ToString("o")
+                }
             }
         }
     }
@@ -1854,7 +2137,7 @@ try {
                         $rec.ContainsKey("TaggedAtUtc") -and -not [string]::IsNullOrWhiteSpace([string]$rec["TaggedAtUtc"])
                     )
                     if ($isFileCached -and ($uf.Extension.ToLowerInvariant() -in $script:RawExtensions) -and $RawWriteMode -eq "SidecarXmp") {
-                        $expectedXmp = Join-Path -Path $uf.DirectoryName -ChildPath ($unit.BaseName + ".xmp")
+                        $expectedXmp = Resolve-RawSidecarXmpPath -RawFilePath $uf.FullName -NamingMode $RawSidecarNaming
                         if (-not (Test-Path -LiteralPath $expectedXmp -PathType Leaf)) {
                             $isFileCached = $false
                         }
@@ -1870,32 +2153,64 @@ try {
                 }
             }
 
-            # 2. Collect existing tags across all files + sidecars in this PhotoUnit
-            $unitExistingTags = [System.Collections.Generic.List[string]]::new()
-            $seenUnitTags     = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-            $perFileTagCounts = @{}
+            # 2. Collect existing thematic tags AND immutable protected people tags across all files + sidecars in this PhotoUnit
+            $unitExistingTags      = [System.Collections.Generic.List[string]]::new()
+            $seenUnitTags          = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $unitProtectedFlat     = [System.Collections.Generic.List[string]]::new()
+            $seenUnitProtFlat      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $unitProtectedHier     = [System.Collections.Generic.List[string]]::new()
+            $seenUnitProtHier      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $perFileTagCounts      = @{}
 
             foreach ($uf in $allUnitFiles) {
                 $normUf = Get-NormalizedPath -Path $uf.FullName
-                $fileTags = [System.Collections.Generic.List[string]]::new()
-                if ($existingTagMap.ContainsKey($normUf)) {
-                    foreach ($t in $existingTagMap[$normUf]) { $fileTags.Add($t) }
-                }
+                $fileNormalTags = [System.Collections.Generic.List[string]]::new()
+                $sourcePathsForFile = [System.Collections.Generic.List[string]]::new()
+                $sourcePathsForFile.Add($normUf)
+
                 if ($uf.Extension.ToLowerInvariant() -in $script:RawExtensions) {
-                    $xmpPath = Get-NormalizedPath -Path (Join-Path -Path $uf.DirectoryName -ChildPath ($unit.BaseName + ".xmp"))
-                    if ($existingTagMap.ContainsKey($xmpPath)) {
-                        foreach ($t in $existingTagMap[$xmpPath]) {
-                            if (-not $fileTags.Contains($t)) { $fileTags.Add($t) }
+                    foreach ($candXmp in @(($uf.FullName + ".xmp"), (Join-Path -Path $uf.DirectoryName -ChildPath ($unit.BaseName + ".xmp")))) {
+                        $normXmp = Get-NormalizedPath -Path $candXmp
+                        if ($existingTagMap.ContainsKey($normXmp)) {
+                            $sourcePathsForFile.Add($normXmp)
                         }
                     }
                 }
-                $perFileTagCounts[$normUf] = $fileTags.Count
-                foreach ($t in $fileTags) {
-                    if ($seenUnitTags.Add($t)) { $unitExistingTags.Add($t) }
+                else {
+                    $jpgXmp = Get-NormalizedPath -Path ($uf.FullName + ".xmp")
+                    if ($existingTagMap.ContainsKey($jpgXmp)) {
+                        $sourcePathsForFile.Add($jpgXmp)
+                    }
                 }
+
+                foreach ($sp in $sourcePathsForFile) {
+                    if (-not $existingTagMap.ContainsKey($sp)) { continue }
+                    $metaEntry = $existingTagMap[$sp]
+
+                    foreach ($pf in $metaEntry.ProtectedFlatTags) {
+                        if ($seenUnitProtFlat.Add($pf)) { $unitProtectedFlat.Add($pf) }
+                    }
+                    foreach ($ph in $metaEntry.ProtectedHierarchicalTags) {
+                        if ($seenUnitProtHier.Add($ph)) { $unitProtectedHier.Add($ph) }
+                    }
+                    foreach ($nt in $metaEntry.NormalTags) {
+                        # Re-check against global library ProtectedPeopleTags (e.g. a person name that appeared flat on this file)
+                        if (Test-IsTagProtectedOrForbiddenForAi -TagValue $nt -Dictionary $tagDictionary) {
+                            if ($seenUnitProtFlat.Add($nt)) { $unitProtectedFlat.Add($nt) }
+                        }
+                        else {
+                            if (-not $fileNormalTags.Contains($nt)) { $fileNormalTags.Add($nt) }
+                            if ($seenUnitTags.Add($nt)) { $unitExistingTags.Add($nt) }
+                        }
+                    }
+                }
+
+                $perFileTagCounts[$normUf] = $fileNormalTags.Count
             }
 
-            $existingArray = @($unitExistingTags.ToArray())
+            $existingArray       = @($unitExistingTags.ToArray())
+            $protectedFlatArray  = @($unitProtectedFlat.ToArray())
+            $protectedHierArray  = @($unitProtectedHier.ToArray())
             $needsAi = $true
             $pairSyncOnly = $false
 
@@ -2112,7 +2427,12 @@ try {
             }
 
             $tagListStr = $finalTags -join ", "
-            $unitDesc = "$($unit.BaseName) (Raster=$($unit.RasterFiles.Count), RAW=$($unit.RawFiles.Count)) -> [$tagListStr]"
+            $protDisplay = if ($protectedHierArray.Count -gt 0) {
+                " | ProtectedPeople: [$($protectedHierArray -join ', ')]"
+            } elseif ($protectedFlatArray.Count -gt 0) {
+                " | ProtectedPeople: [$($protectedFlatArray -join ', ')]"
+            } else { "" }
+            $unitDesc = "$($unit.BaseName) (Raster=$($unit.RasterFiles.Count), RAW=$($unit.RawFiles.Count)) -> [$tagListStr]$protDisplay"
 
             if ($PSCmdlet.ShouldProcess($unitDesc, "Write AI tags ($usedProviderLabel)")) {
                 $nowIso = [datetime]::UtcNow.ToString("o")
@@ -2123,8 +2443,11 @@ try {
                         -ExifSession $exifSession `
                         -FilePath $uf.FullName `
                         -Tags $finalTags `
+                        -ProtectedFlatTags $protectedFlatArray `
+                        -ProtectedHierarchicalTags $protectedHierArray `
                         -IsRawFile $isRaw `
                         -RawWriteMode $RawWriteMode `
+                        -RawSidecarNaming $RawSidecarNaming `
                         -PreserveModifyDate $PreserveFileModifyDate
 
                     if ($writeRes.IsSidecar) {
@@ -2155,10 +2478,10 @@ try {
                 }
 
                 Update-TagDictionaryCounts -Dictionary $tagDictionary -Tags $finalTags
-                Write-SorterLog -Message "Tagged '$($unit.BaseName)' [$usedProviderLabel] (Raster=$($unit.RasterFiles.Count), RAW=$($unit.RawFiles.Count)): $tagListStr" -Level "TAGGED" -LogFile $LogPath
+                Write-SorterLog -Message "Tagged '$($unit.BaseName)' [$usedProviderLabel] (Raster=$($unit.RasterFiles.Count), RAW=$($unit.RawFiles.Count)): $tagListStr$protDisplay" -Level "TAGGED" -LogFile $LogPath
             }
             else {
-                Write-SorterLog -Message "WhatIf: Would tag '$($unit.BaseName)' [$usedProviderLabel]: $tagListStr" -Level "WHATIF" -LogFile $LogPath
+                Write-SorterLog -Message "WhatIf: Would tag '$($unit.BaseName)' [$usedProviderLabel]: $tagListStr$protDisplay" -Level "WHATIF" -LogFile $LogPath
             }
 
             if ($RequestDelayMs -gt 0 -and $needsAi) {
