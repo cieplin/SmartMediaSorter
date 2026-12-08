@@ -182,6 +182,10 @@ param(
     [int]$MaxImageDimension = 1024,
 
     [Parameter()]
+    [ValidateRange(0, 500)]
+    [int]$MaxPromptVocabularyTags = 80,
+
+    [Parameter()]
     [ValidateRange(0, 60000)]
     [int]$RequestDelayMs = 0,
 
@@ -1020,22 +1024,25 @@ function Build-TaggingPrompt {
 
     $neededCount = [Math]::Max(1, $TargetTotalTags - $existingList.Count)
     $sb = [System.Text.StringBuilder]::new()
-    [void]$sb.AppendLine("Analyze this photograph and assign up to $neededCount concise, concrete, searchable tags describing the main subject, scene, setting, lighting/time of day, and notable objects.")
-    [void]$sb.AppendLine("Rules:")
+    [void]$sb.AppendLine("Look carefully at this photograph. First write a brief, factual 1-sentence visual description of what is literally visible in the image (""scene""), and THEN list between 3 and $neededCount concise, concrete, searchable tags (""tags"") strictly grounded in what you actually see.")
+    [void]$sb.AppendLine("Strict rules:")
     [void]$sb.AppendLine("- Language: $langLabel.")
-    [void]$sb.AppendLine("- Output ONLY valid JSON in the exact format: {""tags"": [""tag1"", ""tag2""]}")
+    [void]$sb.AppendLine("- Output ONLY valid JSON in the exact format: {""scene"": ""krótki opis"", ""tags"": [""tag1"", ""tag2""]}")
+    [void]$sb.AppendLine("- ONLY tag objects, subjects, places, or lighting that are UNAMBIGUOUSLY visible in the image. Returning 3-5 accurate tags is MUCH better than padding to $neededCount with guesses.")
+    [void]$sb.AppendLine("- NEVER guess or invent personal names (e.g. first/last names). NEVER tag living people or portraits when the image shows a sculpture, bas-relief (płaskorzeźba), statue, painting, or monument — tag it as art/sculpture/architecture instead.")
     [void]$sb.AppendLine("- Each tag must be 1 to 3 words, lowercase, no hashtags (#), no generic filler like 'photo', 'image', 'picture', 'zdjęcie', 'fotografia'.")
-    [void]$sb.AppendLine("- Never guess or invent personal first/last names; describe people generically (e.g. 'portret', 'mężczyzna', 'kobieta', 'dziecko').")
     [void]$sb.AppendLine("- Do not output near-duplicates or morphological variants of the same concept (e.g. do not include both 'wewnątrz' and 'wnętrze').")
-    [void]$sb.AppendLine("- STRONGLY PREFER reusing tags from the Existing Library Vocabulary below whenever they accurately describe the image instead of inventing synonyms.")
     if ($OnlyVocabulary) {
-        [void]$sb.AppendLine("- STRICT VOCABULARY MODE: You MUST ONLY choose tags from the Existing Library Vocabulary list below. Do not invent new tags.")
+        [void]$sb.AppendLine("- STRICT VOCABULARY MODE: You MUST ONLY choose tags from the Existing Library Vocabulary list below that accurately match the image.")
+    }
+    else {
+        [void]$sb.AppendLine("- Reuse a tag from the Existing Library Vocabulary below ONLY if that exact concept is clearly visible in this photo. NEVER force an unrelated vocabulary tag onto the photo.")
     }
     if ($existingList.Count -gt 0) {
-        [void]$sb.AppendLine("- This photo ALREADY has these tags (do NOT repeat them, only add up to $neededCount complementary tags): $($existingList -join ', ')")
+        [void]$sb.AppendLine("- This photo ALREADY has these tags (do NOT repeat them; only add up to $neededCount complementary tags if warranted): $($existingList -join ', ')")
     }
     if ($vocabList.Count -gt 0) {
-        [void]$sb.AppendLine("Existing Library Vocabulary (prefer these exact strings):")
+        [void]$sb.AppendLine("Existing Library Vocabulary (use ONLY if directly applicable to this photo):")
         [void]$sb.AppendLine(($vocabList -join ", "))
     }
 
@@ -1099,18 +1106,19 @@ function Invoke-GeminiVisionTagging {
     }
 
     $genConfig = [ordered]@{
-        temperature      = 0.2
+        temperature      = 0.1
         maxOutputTokens  = 512
         responseMimeType = "application/json"
         responseSchema   = [ordered]@{
             type       = "OBJECT"
             properties = [ordered]@{
-                tags = [ordered]@{
+                scene = [ordered]@{ type = "STRING" }
+                tags  = [ordered]@{
                     type  = "ARRAY"
                     items = [ordered]@{ type = "STRING" }
                 }
             }
-            required   = @("tags")
+            required   = @("scene", "tags")
         }
     }
 
@@ -1209,7 +1217,7 @@ function Invoke-LocalVisionTagging {
             model    = $ModelName
             stream   = $false
             format   = "json"
-            options  = @{ temperature = 0.2 }
+            options  = @{ temperature = 0.1 }
             messages = @(
                 [ordered]@{
                     role    = "user"
@@ -1232,8 +1240,8 @@ function Invoke-LocalVisionTagging {
         $dataUri = "data:$MimeType;base64,$ImageBase64"
         $bodyObj = [ordered]@{
             model           = $ModelName
-            temperature     = 0.2
-            max_tokens      = 256
+            temperature     = 0.1
+            max_tokens      = 320
             response_format = @{ type = "json_object" }
             messages        = @(
                 [ordered]@{
@@ -1958,7 +1966,7 @@ try {
                 }
 
                 $vocabIndex = Build-VocabularyIndexes -Dictionary $tagDictionary
-                $topVocab = @($vocabIndex.OrderedTags | Select-Object -First 300)
+                $topVocab = if ($MaxPromptVocabularyTags -gt 0) { @($vocabIndex.OrderedTags | Select-Object -First $MaxPromptVocabularyTags) } else { @() }
                 $promptExisting = if ($ExistingTagMode -eq "Complete") { $existingArray } else { @() }
                 $promptText = Build-TaggingPrompt `
                     -Lang $Language `
