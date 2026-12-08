@@ -1025,6 +1025,8 @@ function Build-TaggingPrompt {
     [void]$sb.AppendLine("- Language: $langLabel.")
     [void]$sb.AppendLine("- Output ONLY valid JSON in the exact format: {""tags"": [""tag1"", ""tag2""]}")
     [void]$sb.AppendLine("- Each tag must be 1 to 3 words, lowercase, no hashtags (#), no generic filler like 'photo', 'image', 'picture', 'zdjęcie', 'fotografia'.")
+    [void]$sb.AppendLine("- Never guess or invent personal first/last names; describe people generically (e.g. 'portret', 'mężczyzna', 'kobieta', 'dziecko').")
+    [void]$sb.AppendLine("- Do not output near-duplicates or morphological variants of the same concept (e.g. do not include both 'wewnątrz' and 'wnętrze').")
     [void]$sb.AppendLine("- STRONGLY PREFER reusing tags from the Existing Library Vocabulary below whenever they accurately describe the image instead of inventing synonyms.")
     if ($OnlyVocabulary) {
         [void]$sb.AppendLine("- STRICT VOCABULARY MODE: You MUST ONLY choose tags from the Existing Library Vocabulary list below. Do not invent new tags.")
@@ -1252,9 +1254,13 @@ function Invoke-LocalVisionTagging {
         if ($null -ne $resp.choices -and $resp.choices.Count -gt 0 -and $null -ne $resp.choices[0].message) {
             $rawText = [string]$resp.choices[0].message.content
         }
+        $reportedModel = $ModelName
+        if ($null -ne $resp.PSObject.Properties["model"] -and -not [string]::IsNullOrWhiteSpace([string]$resp.model)) {
+            $reportedModel = [System.IO.Path]::GetFileName([string]$resp.model)
+        }
         return [PSCustomObject]@{
             Tags          = @(Parse-TagsFromModelResponseText -RawText $rawText)
-            ProviderLabel = "${ProviderType}:$ModelName"
+            ProviderLabel = "${ProviderType}:$reportedModel"
         }
     }
 }
