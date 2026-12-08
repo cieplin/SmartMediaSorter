@@ -1039,7 +1039,7 @@ function Build-TaggingPrompt {
         [void]$sb.AppendLine("- Reuse a tag from the Existing Library Vocabulary below ONLY if that exact concept is clearly visible in this photo. NEVER force an unrelated vocabulary tag onto the photo.")
     }
     if ($existingList.Count -gt 0) {
-        [void]$sb.AppendLine("- This photo ALREADY has these tags (do NOT repeat them; only add up to $neededCount complementary tags if warranted): $($existingList -join ', ')")
+        [void]$sb.AppendLine("- This photo ALREADY has these tags (do NOT repeat them): $($existingList -join ', '). Provide up to $neededCount NEW complementary tags describing other clearly visible elements of the scene.")
     }
     if ($vocabList.Count -gt 0) {
         [void]$sb.AppendLine("Existing Library Vocabulary (use ONLY if directly applicable to this photo):")
