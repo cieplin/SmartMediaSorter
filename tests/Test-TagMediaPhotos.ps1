@@ -234,6 +234,16 @@ class Handler(BaseHTTPRequestHandler):
                 "choices": [{"message": {"content": tags_json}}]
             })
 
+        if self.path.startswith("/gpu-people-test/v1/chat/completions"):
+            tags_json = json.dumps({
+                "scene": "kamienna płaskorzeźba na ścianie",
+                "tags": ["people", "lukasz", "łukasz", "płaskorzeźba", "kamień", "sztuka"]
+            })
+            return self._send_json(200, {
+                "model": "gemma-3-12b-it-Q4_K_M.gguf",
+                "choices": [{"message": {"content": tags_json}}]
+            })
+
         return self._send_json(404, {"error": f"Unknown path {self.path}"})
 
 HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
@@ -425,6 +435,62 @@ try {
     Assert-True ($nasStats.CloudSpentMonthUsd -ge 7.25) "Effective monthly spend reflected BigQuery total ($($nasStats.CloudSpentMonthUsd) >= `$7.25)"
     Assert-True ($nasStats.TaggedViaNasFallback -eq 1) "Automatically fell back to NAS CPU llama endpoint when PC GPU was unreachable"
     Assert-True ($nasStats.Errors -eq 0) "Zero errors during BigQuery + NAS fallback test"
+
+    # --- TEST 5: .orf.xmp Sidecar + Immutable People/Person Tags under -ForceRetag -ExistingTagMode Overwrite + AI Prohibition ---
+    Write-Host "`nRunning Test 5: .orf.xmp Sidecar & Protected People/Person-Name Tags..." -ForegroundColor Cyan
+    $peopleDir = Join-Path -Path $testRoot -ChildPath "PeopleTest"
+    New-Item -Path $peopleDir -ItemType Directory -Force | Out-Null
+
+    $orfJpg = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.jpg"
+    $orfRaw = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf"
+    $orfXmp = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf.xmp"
+    $stemXmpShouldNotExist = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.xmp"
+    New-MinimalJpegFile -FilePath $orfJpg
+    New-MockRawWithEmbeddedPreview -FilePath $orfRaw
+
+    # Create an existing .orf.xmp sidecar with People|Łukasz hierarchy + flat People/Łukasz tags
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 `
+        -XMP-dc:Subject="People" -XMP-dc:Subject="Łukasz" -XMP-dc:Subject="stary_tag" `
+        -XMP-lr:HierarchicalSubject="People|Łukasz" `
+        $orfXmp 2>$null | Out-Null
+
+    # Second photo (relief/sculpture) with NO people tags — AI mock will try to hallucinate 'people', 'lukasz', 'łukasz'
+    $reliefJpg = Join-Path -Path $peopleDir -ChildPath "2026-11-01_130000_000.jpg"
+    New-MinimalJpegFile -FilePath $reliefJpg
+
+    $peopleStats = & $taggerScript `
+        -Path $peopleDir `
+        -RoutingMode "LocalFirst" `
+        -LocalProvider "LlamaCpp" `
+        -LocalGpuEndpoint "$baseUrl/gpu-people-test" `
+        -ExistingTagMode "Overwrite" `
+        -ForceRetag `
+        -LogPath $logFile `
+        -PassThru
+
+    Assert-True ($peopleStats.Errors -eq 0) "Test 5 completed with 0 errors"
+    Assert-True (-not (Test-Path -LiteralPath $stemXmpShouldNotExist -PathType Leaf)) "Updated existing .orf.xmp in place without creating duplicate .xmp"
+
+    $orfXmpMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfXmp | ConvertFrom-Json)[0]
+    $orfJpgMeta = (& $ExifToolPath -j -charset iptc=UTF8 -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfJpg | ConvertFrom-Json)[0]
+    $orfXmpSubjects = @($orfXmpMeta.Subject)
+    $orfXmpHier     = @($orfXmpMeta.HierarchicalSubject)
+    $orfJpgSubjects = @($orfJpgMeta.Subject)
+
+    Assert-True (($orfXmpSubjects -contains "People") -and ($orfXmpSubjects -contains "Łukasz")) "RAW .orf.xmp preserved protected People and Łukasz tags even under -ForceRetag -Overwrite"
+    Assert-True ($orfXmpHier -contains "People|Łukasz") "RAW .orf.xmp preserved People|Łukasz hierarchy"
+    Assert-True (($orfXmpSubjects -contains "płaskorzeźba") -and ($orfJpgSubjects -contains "płaskorzeźba")) "Both JPG and RAW .orf.xmp received new AI tags"
+    Assert-True (($orfJpgSubjects -contains "People") -and ($orfJpgSubjects -contains "Łukasz")) "Paired JPG also preserved/synced protected People and Łukasz tags"
+    Assert-True (-not ($orfXmpSubjects -contains "stary_tag")) "Overwrite mode replaced non-protected 'stary_tag' while keeping People tags untouched"
+
+    $reliefMeta = (& $ExifToolPath -j -charset iptc=UTF8 -XMP-dc:Subject $reliefJpg | ConvertFrom-Json)[0]
+    $reliefSubjects = @($reliefMeta.Subject)
+    Assert-True ((-not ($reliefSubjects -contains "people")) -and (-not ($reliefSubjects -contains "lukasz")) -and (-not ($reliefSubjects -contains "łukasz"))) "AI was strictly blocked from adding 'people' or 'lukasz'/'łukasz' to unrelated relief photo"
+    Assert-True (($reliefSubjects -contains "płaskorzeźba") -and ($reliefSubjects -contains "kamień") -and ($reliefSubjects -contains "sztuka")) "Unrelated relief photo received only legitimate thematic tags"
+
+    $peopleDict = Get-Content -LiteralPath (Join-Path $peopleDir ".smartmediasorter_tags.json") -Raw | ConvertFrom-Json
+    Assert-True ($peopleDict.ProtectedPeopleTags -contains "łukasz") "Dictionary recorded 'łukasz' in ProtectedPeopleTags"
+    Assert-True ($null -eq $peopleDict.Tags.PSObject.Properties["łukasz"] -and $null -eq $peopleDict.Tags.PSObject.Properties["people"]) "Protected people tags were excluded from AI vocabulary Tags"
 
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }

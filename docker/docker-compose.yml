@@ -1,6 +1,9 @@
 services:
-  # Optional: Local llama.cpp Vulkan vision server for PC with AMD Radeon RX 9070 XT (16 GB VRAM)
-  # Start with: docker compose --profile pc-gpu up -d llama-gpu
+  # Optional (Linux hosts only - requires /dev/dri): Local llama.cpp Vulkan vision server for AMD GPU.
+  # On Windows 11 (Docker Desktop / WSL2 has no /dev/dri), run native Vulkan llama-server instead:
+  #   winget install ggml.llamacpp
+  #   llama-server -hf ggml-org/Qwen2.5-VL-7B-Instruct-GGUF:Q4_K_M --host 127.0.0.1 --port 8080 -ngl 99 -c 4096
+  # Start on Linux with: docker compose --profile pc-gpu up -d llama-gpu
   llama-gpu:
     image: ghcr.io/ggml-org/llama.cpp:server-vulkan
     profiles: ["pc-gpu"]
