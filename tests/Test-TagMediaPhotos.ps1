@@ -444,7 +444,7 @@ try {
     $orfJpg = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.jpg"
     $orfRaw = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf"
     $orfXmp = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf.xmp"
-    $stemXmpShouldNotExist = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.xmp"
+    $on1Xmp = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.xmp"
     New-MinimalJpegFile -FilePath $orfJpg
     New-MockRawWithEmbeddedPreview -FilePath $orfRaw
 
@@ -469,16 +469,19 @@ try {
         -PassThru
 
     Assert-True ($peopleStats.Errors -eq 0) "Test 5 completed with 0 errors"
-    Assert-True (-not (Test-Path -LiteralPath $stemXmpShouldNotExist -PathType Leaf)) "Updated existing .orf.xmp in place without creating duplicate .xmp"
+    Assert-True (Test-Path -LiteralPath $on1Xmp -PathType Leaf) "Created ON1/Lightroom-compatible <BaseName>.xmp alongside existing .orf.xmp"
 
     $orfXmpMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfXmp | ConvertFrom-Json)[0]
+    $on1XmpMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $on1Xmp | ConvertFrom-Json)[0]
     $orfJpgMeta = (& $ExifToolPath -j -charset iptc=UTF8 -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfJpg | ConvertFrom-Json)[0]
     $orfXmpSubjects = @($orfXmpMeta.Subject)
+    $on1XmpSubjects = @($on1XmpMeta.Subject)
     $orfXmpHier     = @($orfXmpMeta.HierarchicalSubject)
     $orfJpgSubjects = @($orfJpgMeta.Subject)
 
     Assert-True (($orfXmpSubjects -contains "People") -and ($orfXmpSubjects -contains "Łukasz")) "RAW .orf.xmp preserved protected People and Łukasz tags even under -ForceRetag -Overwrite"
     Assert-True ($orfXmpHier -contains "People|Łukasz") "RAW .orf.xmp preserved People|Łukasz hierarchy"
+    Assert-True (($on1XmpSubjects -contains "płaskorzeźba") -and ($on1XmpSubjects -contains "People") -and ($on1XmpSubjects -contains "Łukasz")) "ON1-compatible <BaseName>.xmp received both new AI tags and preserved People tags"
     Assert-True (($orfXmpSubjects -contains "płaskorzeźba") -and ($orfJpgSubjects -contains "płaskorzeźba")) "Both JPG and RAW .orf.xmp received new AI tags"
     Assert-True (($orfJpgSubjects -contains "People") -and ($orfJpgSubjects -contains "Łukasz")) "Paired JPG also preserved/synced protected People and Łukasz tags"
     Assert-True (-not ($orfXmpSubjects -contains "stary_tag")) "Overwrite mode replaced non-protected 'stary_tag' while keeping People tags untouched"
