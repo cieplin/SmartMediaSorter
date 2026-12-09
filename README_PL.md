@@ -27,7 +27,8 @@ Skrypty uruchamiaj w `pwsh`, np. `pwsh -File .\Remove-DuplicateFolders.ps1 -What
 - **`SmartMediaSorter.ps1`** – główny skrypt sortujący i przenoszący (lub kopiujący) zdjęcia z katalogu źródłowego (`X:\Photos`) do struktury docelowej (`X:\Pictures\YYYY\YYYY-MM\YYYY-MM-DD_HHMMSS_XXX.<ext>`).
 - **`Find-MediaDuplicates.ps1`** – skrypt do wieloetapowego wykrywania duplikatów (znormalizowana nazwa, `PayloadSha256`, `PerceptualHash`, rozmiar + `SHA-256` oraz baza referencyjna) i przenoszenia ich do lokalnego podfolderu `_Duplicates`.
 - **`Remove-DuplicateFolders.ps1`** – skrypt rekurencyjnie usuwający foldery `_Duplicates` do Kosza Windows (dyski lokalne) lub do datowanego katalogu `_DuplicatesTrash` (dyski sieciowe/wymienne).
-- **`Tag-MediaPhotos.ps1`** – automatyczne tagowanie zdjęć AI (pary `JPG + RAW`, słownik tagów, hybrydowy routing Chmura -> PC GPU -> NAS).
+- **`Tag-MediaPhotos.ps1`** – automatyczne tagowanie zdjęć AI (pary `JPG + RAW`, centralny słownik tagów, filtrowanie typów plików, hybrydowy routing Chmura -> PC GPU -> NAS).
+- **`Build-CentralTagsDictionary.ps1`** – wielowątkowy skaner i deduplikator budujący centralny słownik `.smartmediasorter_tags.json` ze wszystkich podkatalogów i metadanych zdjęć/XMP.
 - **`Sync-MediaXmpSidecars.ps1`** – dwukierunkowa synchronizacja sidecarów `<BaseName>.xmp` <-> `<FullName>.xmp` oraz osadzanie tagów w `.dng`.
 
 ### Interaktywny interfejs tekstowy (`Start-SmartMediaUI.ps1`)
@@ -186,9 +187,17 @@ Automatycznie rozpoznaje zawartość zdjęć i nadaje im **do 8 spójnych tagów
 ### Zasada działania
 1. **Parowanie JPG + RAW:** Pliki z tym samym rdzeniem nazwy w katalogu (np. `DSC_0001.JPG` + `DSC_0001.ARW` lub `2026-12-01_100000_000.jpg` + `.arw`, z fallbackiem przez `PerceptualHash`) są łączone w jedną jednostkę. Model AI analizuje tylko 1 zmniejszony w pamięci podgląd JPG (≤ 1024 px), a identyczny zestaw ≤ 8 tagów trafia do obu plików:
    - **JPG / PNG / WebP / TIFF / HEIC:** zapis bezpośrednio w metadanych pliku (`XMP-dc:Subject`, `IPTC:Keywords` UTF-8, `EXIF:XPKeywords`) + odświeżenie `Sha256` i `DirectoryHash` w `.smartmediasorter_db.json`.
-   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** bezpieczny, niedestrukcyjny zapis do sidecara `<nazwa>.xmp` (zachowuje obróbkę z ON1 / Lightrooma i nie zmienia sumy `Sha256` pliku RAW).
-2. **Ponowne użycie istniejących tagów (`.smartmediasorter_tags.json`):** Skrypt zbiera dotychczasowe tagi z kolekcji, wstrzykuje najpopularniejsze do promptu AI, a zwrócone propozycje ujednolica (polskie znaki diakrytyczne, odmiana/liczba mnoga, własne aliasy w sekcji `Aliases`). Domyślny tryb `-ExistingTagMode Complete` zachowuje ręczne tagi i dopełnia brakujące do limitu 8.
-3. **Kaskadowy routing AI i automatyczny bezpiecznik 65% budżetu (\$6,50 z \$10):**
+   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** bezpieczny, niedestrukcyjny zapis do sidecara `<nazwa>.xmp` / `<nazwa>.<ext>.xmp` (zachowuje obróbkę z ON1 / Lightrooma i nie zmienia sumy `Sha256` pliku RAW).
+2. **Centralny słownik tagów i ponowne użycie (`.smartmediasorter_tags.json`):**
+   - Domyślnie używa wspólnego centralnego słownika `X:\Pictures\.smartmediasorter_tags.json` (Windows) lub `/photos/.smartmediasorter_tags.json` (Linux/Docker), z automatycznym fallbackiem do `<Path>\.smartmediasorter_tags.json`, gdy katalog centralny nie jest dostępny.
+   - Ścieżkę można nadpisać parametrem `-TagsDictionaryPath` (w CLI lub TUI) albo zmienną środowiskową `SMARTMEDIA_TAGS_DICTIONARY_PATH` (akceptuje plik lub katalog).
+   - Wstrzykuje najpopularniejsze tagi do promptu AI, a zwrócone propozycje ujednolica (polskie znaki diakrytyczne, odmiana/liczba mnoga, własne aliasy w sekcji `Aliases`). Domyślny tryb `-ExistingTagMode Complete` zachowuje ręczne tagi i dopełnia brakujące do limitu 8.
+3. **Filtrowanie typów plików i ochrona przed uszkodzonymi plikami / wideo:**
+   - Parametry `-FileTypeFilter` (`AllPhotos`, `LocalLlmSafe`, `RasterOnly`, `RawOnly`), `-IncludeExtensions` oraz `-ExcludeExtensions` (dostępne również w TUI) pozwalają ograniczyć skanowane formaty — np. `LocalLlmSafe` wysyła do lokalnej Ollamy/llama.cpp wyłącznie bezpieczne JPG/PNG oraz podglądy z RAW.
+   - `Get-ImageBytesFormat` i `Test-JpegHasEoiMarker` sprawdzają magic-bytes oraz znacznik końca `FF D9` przed GDI+ i wywołaniami LLM — blokują pliki wideo, pliki niebędące obrazami, ucięte pliki JPEG oraz formaty nieobsługiwane przez `Ollama`/`llama.cpp` (`HEIC`, `WebP`, `TIFF`), logując `[WARN]` z dokładną ścieżką pominiętego pliku (`SkippedUnsupportedFormat`).
+4. **4-etapowy postęp na żywo i wielowątkowy odczyt ExifTool:**
+   - Na starcie wypisuje podsumowanie konfiguracji, komunikaty etapów `[1/4]..[4/4]`, paski `Write-Progress` oraz okresowe raporty `files/s` i `ETA` podczas odczytu metadanych.
+5. **Kaskadowy routing AI i automatyczny bezpiecznik 65% budżetu (\$6,50 z \$10):**
    - **Chmura (`gemini-4-hydrogen`, `thinkingLevel=low`):** Koszt ok. \$0,003/zdjęcie (~2 100 zdjęć w progu \$6,50).
    - **Automatyczne śledzenie wydatków ze wszystkich projektów:** Jeśli podasz klucz tylko-do-odczytu konta serwisowego Google Cloud (`-GcpServiceAccountKeyPath`) oraz subskrypcję Pub/Sub budżetu (`-GcpBudgetPubSubSubscription`) lub tabelę BigQuery (`-GcpBigQueryBillingTable`), skrypt natywnie w `.NET` (bez `gcloud`) pobiera łączne miesięczne zużycie ze wszystkich Twoich projektów i dolicza bieżące tokeny z `usageMetadata`. Po osiągnięciu **65% (\$6,50)** automatycznie przełącza się na lokalne GPU, zostawiając pozostałe **35% (\$3,50)** dla innych Twoich projektów.
    - **Lokalne GPU / NAS (`LlamaCpp` / `Ollama`):** Domyślny fallback na lokalny serwer `llama-server` na PC (np. **Radeon RX 9070 XT 16 GB** z Vulkan/ROCm) oraz opcjonalny fallback drugiego poziomu na kontener `llama` na **NAS UGREEN DXP4800 Plus**.
@@ -198,8 +207,8 @@ Automatycznie rozpoznaje zawartość zdjęć i nadaje im **do 8 spójnych tagów
 # 1. Symulacja działania (-WhatIf) bez zapisu do plików
 .\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" -WhatIf -Verbose
 
-# 2. Pierwszy duży wsad na całej bibliotece — 100% lokalnie na PC GPU (RX 9070 XT, $0 kosztów chmury)
-.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider LlamaCpp -LocalGpuEndpoint "http://localhost:8080"
+# 2. Tagowanie 100% lokalnie na Ollama — tylko formaty bezpieczne dla lokalnych dekoderów (JPG, PNG + RAW)
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider Ollama -LocalGpuEndpoint "http://localhost:11434" -FileTypeFilter LocalLlmSafe
 
 # 3. Bieżące serie zdjęć — Chmura Gemini 4 Hydrogen do 65% ($6.50) z automatyczną synchronizacją salda + fallback na GPU i NAS
 $env:GEMINI_API_KEY = "twój_klucz_ai_studio"
@@ -211,6 +220,16 @@ $env:SMARTMEDIA_BUDGET_SUBSCRIPTION = "projects/moj-projekt/subscriptions/billin
   -CloudModel "gemini-4-hydrogen" `
   -LocalGpuEndpoint "http://localhost:8080" `
   -NasFallbackEndpoint "http://192.168.1.50:8080"
+```
+
+### Budowanie centralnego, zdeduplikowanego słownika tagów (`Build-CentralTagsDictionary.ps1`)
+Rekurencyjnie i wielowątkowo skanuje wszystkie podkatalogi, scala lokalne pliki `.smartmediasorter_tags.json` oraz tagi z metadanych zdjęć/XMP (przez równoległą pulę trwałych procesów `exiftool -stay_open True -fast2` z paskiem `Write-Progress`, `files/s`, `ETA` i heartbeatem w `.log`), deduplikuje wielkość liter, białe znaki, aliasy i polskie znaki (preferując wersję z diakrytykami) oraz pomija ciężkie binarne pliki RAW posiadające sidecar `.xmp` (`-SkipRawWithSidecar`):
+```powershell
+# Symulacja (-WhatIf) z podglądem liczby przeskanowanych katalogów, zdjęć i scalonych duplikatów
+.\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -WhatIf
+
+# Zbudowanie centralnego X:\Pictures\.smartmediasorter_tags.json i usunięcie starych słowników z podfolderów
+.\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -TagsDictionaryPath "X:\Pictures\.smartmediasorter_tags.json" -RemoveLocalDictionaries
 ```
 
 ### Jak w 3 minuty skonfigurować automatyczne pobieranie salda ze wszystkich projektów (Google Cloud Pub/Sub)
