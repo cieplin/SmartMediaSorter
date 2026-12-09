@@ -250,7 +250,7 @@ foreach ($unit in $photoUnits) {
     }
 }
 
-$existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray()
+$existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray() -ShowProgress $true -LogFile $LogPath
 
 foreach ($entry in $existingTagMap.Values) {
     foreach ($pn in $entry.DetectedPeopleNames) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
