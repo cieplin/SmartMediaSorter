@@ -71,10 +71,10 @@ try {
     $cfg.Tools.Tagger.FileTypeFilter = "LocalLlmSafe"
     $cfg.Tools.Tagger.IncludeExtensions = ".jpg, .png"
     $cfg.Tools.Tagger.ExcludeExtensions = ".heic"
-    $cfg.Tools.Tagger.TagsDictionaryPath = "X:\.smartmediasorter_tags.json"
+    $cfg.Tools.Tagger.TagsDictionaryPath = "X:\Pictures\.smartmediasorter_tags.json"
     $taggerSplat = Get-TuiToolSplat -ToolId "Tagger" -Config $cfg
     $taggerPreview = Format-TuiCommandPreview -ScriptName $taggerSplat.ScriptName -Parameters $taggerSplat.Parameters -WhatIf $true
-    Assert-True ($taggerPreview -match '-FileTypeFilter "LocalLlmSafe"' -and $taggerPreview -match '-IncludeExtensions "\.jpg","\.png"' -and $taggerPreview -match '-ExcludeExtensions "\.heic"' -and $taggerPreview -match '-TagsDictionaryPath "X:\\\.smartmediasorter_tags\.json"') "Tagger preview includes FileTypeFilter, IncludeExtensions, ExcludeExtensions, and TagsDictionaryPath"
+    Assert-True ($taggerPreview -match '-FileTypeFilter "LocalLlmSafe"' -and $taggerPreview -match '-IncludeExtensions "\.jpg","\.png"' -and $taggerPreview -match '-ExcludeExtensions "\.heic"' -and $taggerPreview -match '-TagsDictionaryPath "X:\\Pictures\\\.smartmediasorter_tags\.json"') "Tagger preview includes FileTypeFilter, IncludeExtensions, ExcludeExtensions, and TagsDictionaryPath"
 
     Write-Host "`nTest 4: Piped-stdin end-to-end run (Sorter -WhatIf, quit with Q)..." -ForegroundColor Cyan
     $src = Join-Path $testRoot "src"; $dst = Join-Path $testRoot "dst"

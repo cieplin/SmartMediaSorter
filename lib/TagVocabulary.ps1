@@ -113,7 +113,7 @@ function Resolve-DefaultTagsDictionaryPath {
         [Parameter()][string]$ConfiguredPath = "",
         [Parameter(Mandatory = $true)][string]$FallbackDirectory,
         [Parameter()][string]$EnvVarName = "SMARTMEDIA_TAGS_DICTIONARY_PATH",
-        [Parameter()][string]$DefaultWindowsRoot = "X:\",
+        [Parameter()][string]$DefaultWindowsRoot = "X:\Pictures",
         [Parameter()][string]$DefaultLinuxRoot = "/photos",
         [Parameter()][string]$DefaultFileName = ".smartmediasorter_tags.json"
     )
