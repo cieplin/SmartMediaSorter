@@ -32,7 +32,8 @@ pwsh -File .\Remove-DuplicateFolders.ps1 -WhatIf
 - **`SmartMediaSorter.ps1`** – Primary script for sorting and moving (or copying) photos from a source directory (`X:\Photos`) into a structured destination hierarchy (`X:\Pictures\YYYY\YYYY-MM\YYYY-MM-DD_HHMMSS_XXX.<ext>`).
 - **`Find-MediaDuplicates.ps1`** – Multi-stage duplicate detection (normalized base name, `PayloadSha256`, `PerceptualHash`, byte length + `SHA-256`, and reference database check) moving confirmed duplicates into a local `_Duplicates` subfolder.
 - **`Remove-DuplicateFolders.ps1`** – Recursively removes `_Duplicates` folders to the Windows Recycle Bin (local drives) or to a dated `_DuplicatesTrash` directory (network/removable drives).
-- **`Tag-MediaPhotos.ps1`** – AI photo auto-tagging (`JPG + RAW` pairing, tag vocabulary reuse, hybrid Cloud -> Local GPU -> NAS routing).
+- **`Tag-MediaPhotos.ps1`** – AI photo auto-tagging (`JPG + RAW` pairing, central tag vocabulary reuse, file-type filtering, hybrid Cloud -> Local GPU -> NAS routing).
+- **`Build-CentralTagsDictionary.ps1`** – Multi-threaded scanner & deduplicator that builds a central `.smartmediasorter_tags.json` vocabulary across all subdirectories and photo/XMP metadata.
 - **`Sync-MediaXmpSidecars.ps1`** – Two-way synchronization between `<BaseName>.xmp` and `<FullName>.xmp` sidecars plus `.dng` metadata embedding.
 
 ### Interactive Text User Interface (`Start-SmartMediaUI.ps1`)
@@ -191,9 +192,17 @@ Automatically analyzes photo content and assigns **up to 8 consistent tags** per
 ### Key Features
 1. **JPG + RAW Pairing:** Raster + RAW pairs sharing the same directory and base name (with `PerceptualHash` fallback for burst sequences) are analyzed once and receive the exact same ≤ 8 tags:
    - **JPG / Raster:** Embedded `XMP-dc:Subject`, `IPTC:Keywords` (UTF-8), and `EXIF:XPKeywords`, plus refreshed `Sha256` and `DirectoryHash` in `.smartmediasorter_db.json`.
-   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** Non-destructive `<BaseName>.xmp` sidecar (preserves ON1/Lightroom edits and leaves RAW `Sha256` untouched).
-2. **Existing Tag Reuse:** Maintains `.smartmediasorter_tags.json`, injects top vocabulary tags into the AI prompt, and canonicalizes responses (diacritics, simple singular/plural stems, user-defined aliases). Default `-ExistingTagMode Complete` preserves existing manual tags and tops up to 8.
-3. **Cross-Project Cloud Billing Budget Sync (65% Cap) & Local Fallback:**
+   - **RAW (`.arw`, `.cr2`, `.cr3`, `.nef`, `.dng`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`):** Non-destructive `<BaseName>.xmp` / `<FullName>.xmp` sidecar (preserves ON1/Lightroom edits and leaves RAW `Sha256` untouched).
+2. **Central Tags Dictionary & Reuse (`.smartmediasorter_tags.json`):**
+   - Defaults to a shared central dictionary at `X:\Pictures\.smartmediasorter_tags.json` (Windows) or `/photos/.smartmediasorter_tags.json` (Linux/Docker), with automatic fallback to `<Path>\.smartmediasorter_tags.json` if the central root is unavailable.
+   - Overridable via `-TagsDictionaryPath` (CLI or TUI) or the `SMARTMEDIA_TAGS_DICTIONARY_PATH` environment variable (supports both file and directory paths).
+   - Injects top vocabulary tags into the AI prompt and canonicalizes responses (diacritics, simple singular/plural stems, user-defined aliases). Default `-ExistingTagMode Complete` preserves existing manual tags and tops up to 8.
+3. **File-Type Filtering & Pre-Flight Magic-Byte / Truncated JPEG Guard:**
+   - Filter scanned files with `-FileTypeFilter` (`AllPhotos`, `LocalLlmSafe`, `RasterOnly`, `RawOnly`), `-IncludeExtensions`, and `-ExcludeExtensions` (also configurable in TUI).
+   - `Get-ImageBytesFormat` and `Test-JpegHasEoiMarker` inspect magic bytes and require the `FF D9` EOI marker before GDI+ or LLM calls — blocking videos, misnamed non-image files, truncated JPEGs, and formats unsupported by `Ollama`/`llama.cpp` (`HEIC`, `WebP`, `TIFF`) with an explicit `[WARN]` logging the exact file path (`SkippedUnsupportedFormat`).
+4. **4-Stage Live Progress & Parallel ExifTool Pool:**
+   - Prints a startup configuration banner, `[1/4]..[4/4]` stage updates, `Write-Progress` bars, and periodic `files/s` + `ETA` heartbeats during batch ExifTool reading.
+5. **Cross-Project Cloud Billing Budget Sync (65% Cap) & Local Fallback:**
    - Uses `gemini-4-hydrogen` with `thinkingLevel=low` (~$0.003/photo) up to **65% ($6.50)** of the monthly $10 Google AI Pro credit, automatically syncing total cross-project spend from Google Cloud Billing (**Pub/Sub Budget feed** or **BigQuery Export** via native PowerShell `.NET` RS256 JWT Service Account auth — no `gcloud` required) combined with live `usageMetadata` token accounting.
    - Automatically falls back to local PC GPU (`llama-server` / `Ollama`) and optional NAS CPU container once the 65% cap is reached, protecting the remaining 35% for other projects.
 
@@ -202,8 +211,8 @@ Automatically analyzes photo content and assigns **up to 8 consistent tags** per
 # Dry run (-WhatIf)
 .\Tag-MediaPhotos.ps1 -Path "X:\Pictures\2026\2026-12" -WhatIf -Verbose
 
-# Initial full-library bulk tagging 100% locally on PC GPU ($0 cloud spend)
-.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider LlamaCpp -LocalGpuEndpoint "http://localhost:8080"
+# Initial full-library bulk tagging 100% locally on PC GPU ($0 cloud spend), safe formats only for Ollama/llama.cpp
+.\Tag-MediaPhotos.ps1 -Path "X:\Pictures" -RoutingMode LocalFirst -LocalProvider Ollama -LocalGpuEndpoint "http://localhost:11434" -FileTypeFilter LocalLlmSafe
 
 # Ongoing incremental tagging: Gemini 4 Hydrogen up to 65% ($6.50) -> PC GPU -> NAS CPU
 $env:GEMINI_API_KEY = "your_ai_studio_key"
@@ -215,6 +224,16 @@ $env:SMARTMEDIA_BUDGET_SUBSCRIPTION = "projects/my-project/subscriptions/billing
   -CloudModel "gemini-4-hydrogen" `
   -LocalGpuEndpoint "http://localhost:8080" `
   -NasFallbackEndpoint "http://192.168.1.50:8080"
+```
+
+### Building a Central Deduplicated Tags Dictionary (`Build-CentralTagsDictionary.ps1`)
+Recursively scans all subdirectories in parallel, merges local `.smartmediasorter_tags.json` files and existing photo/XMP tags (via a multi-threaded persistent `exiftool -stay_open True -fast2` worker pool with live `Write-Progress`, `files/s`, `ETA`, and log heartbeats), deduplicates across case/whitespace/aliases/diacritics (preferring diacritic spelling), and skips binary RAWs when a companion `.xmp` sidecar exists (`-SkipRawWithSidecar`):
+```powershell
+# Dry run (-WhatIf) showing scanned folders, deduplicated tags, and progress
+.\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -WhatIf
+
+# Build central X:\Pictures\.smartmediasorter_tags.json and clean up merged sub-folder dictionaries
+.\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -TagsDictionaryPath "X:\Pictures\.smartmediasorter_tags.json" -RemoveLocalDictionaries
 ```
 
 ---
