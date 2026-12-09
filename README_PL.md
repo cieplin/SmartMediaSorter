@@ -213,6 +213,20 @@ docker compose -f docker/docker-compose.yml --profile pc-gpu up -d llama-gpu
 PHOTOS_HOST_PATH=/volume1/Pictures docker compose -f docker/docker-compose.yml --profile runner run --rm tagger -Path /photos -RoutingMode LocalFirst -LocalGpuEndpoint http://host.docker.internal:8080
 ```
 
+### Synchronizacja i konwersja plików sidecar XMP (`Sync-MediaXmpSidecars.ps1`)
+Jeśli korzystasz równolegle z **ON1 Photo RAW / Lightroom** (`<nazwa>.xmp` + osadzanie w `.dng`) oraz **digiKam / darktable / Immich** (`<nazwa>.orf.xmp`), możesz w kilka sekund przepisać lub wyrównać wszystkie istniejące pliki XMP w bibliotece:
+```powershell
+# Symulacja synchronizacji w obu kierunkach + wbudowania tagów z sidecara do .dng:
+.\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures\2026\2026-11" -Mode SyncBoth -WhatIf
+
+# Wyrównanie obu wariantów XMP (scala tagi bez utraty People|...):
+.\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures" -Mode SyncBoth
+
+# Przepisanie tylko z *.orf.xmp -> *.xmp (dla ON1 Photo RAW):
+.\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures" -Mode FullNameToBaseName
+```
+Przy późniejszym retagowaniu w `Tag-MediaPhotos.ps1` (domyślny `-RawSidecarNaming Auto` lub `-RawSidecarNaming Both`) skrypt automatycznie uaktualnia **oba** pliki XMP oraz zapisuje tagi bezpośrednio wewnątrz `.dng`.
+
 ---
 
 ## Uruchamianie testów automatycznych
