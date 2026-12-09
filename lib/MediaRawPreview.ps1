@@ -67,8 +67,11 @@ function Get-ImageBytesFormat {
         return [PSCustomObject]@{ Format = "UNKNOWN"; MimeType = "application/octet-stream"; IsLocalLlmSafe = $false }
     }
 
-    # JPEG: FF D8 FF
+    # JPEG: FF D8 FF (must also contain EOI marker FF D9 to catch truncated/corrupt files before libjpeg/Ollama)
     if ($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xD8 -and $Bytes[2] -eq 0xFF) {
+        if (-not (Test-JpegHasEoiMarker -Buffer $Bytes -SearchStart 2 -SearchEnd $Bytes.Length)) {
+            return [PSCustomObject]@{ Format = "CORRUPT_JPEG"; MimeType = "application/octet-stream"; IsLocalLlmSafe = $false }
+        }
         return [PSCustomObject]@{ Format = "JPEG"; MimeType = "image/jpeg"; IsLocalLlmSafe = $true }
     }
     # PNG: 89 50 4E 47 0D 0A 1A 0A
@@ -138,7 +141,7 @@ function Get-ResizedImageBase64 {
     }
 
     $sourceFmt = Get-ImageBytesFormat -Bytes $sourceBytes
-    if ($sourceFmt.Format -in @("UNKNOWN", "VIDEO")) {
+    if ($sourceFmt.Format -in @("UNKNOWN", "VIDEO", "CORRUPT_JPEG")) {
         return $null
     }
 
@@ -193,7 +196,7 @@ function Get-ResizedImageBase64 {
 
     $finalBytes = if ($null -ne $resizedBytes -and $resizedBytes.Length -gt 0) { $resizedBytes } else { $sourceBytes }
     $finalFmt = Get-ImageBytesFormat -Bytes $finalBytes
-    if ($finalFmt.Format -in @("UNKNOWN", "VIDEO")) {
+    if ($finalFmt.Format -in @("UNKNOWN", "VIDEO", "CORRUPT_JPEG")) {
         return $null
     }
 

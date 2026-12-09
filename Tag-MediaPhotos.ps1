@@ -178,6 +178,15 @@ $normExcludeExts = @(& $normalizeExtList $ExcludeExtensions)
 foreach ($e in $normExcludeExts) { [void]$effectiveExtensions.Remove($e) }
 
 Write-SorterLog -Message "Active file filter: FileTypeFilter=$FileTypeFilter, EffectiveExtensions=[$(@($effectiveExtensions | Sort-Object) -join ', ')]" -Level "INFO" -LogFile $LogPath
+Write-Host ""
+Write-Host "Tag-MediaPhotos" -ForegroundColor Cyan
+Write-Host "  Path           : $resolvedPath (Recurse=$Recurse)" -ForegroundColor Gray
+Write-Host "  TagsDictionary : $TagsDictionaryPath [$($tagsDictResolution.Source)]" -ForegroundColor Gray
+Write-Host "  Routing        : $RoutingMode (Local=$LocalProvider@$LocalGpuEndpoint, Cloud=$CloudModel)" -ForegroundColor Gray
+Write-Host "  Filter         : $FileTypeFilter | ExistingTagMode=$ExistingTagMode | RawSidecarNaming=$RawSidecarNaming" -ForegroundColor Gray
+Write-Host "  Log file       : $LogPath" -ForegroundColor Gray
+Write-Host ""
+Write-Host "[1/4] Scanning photo files in '$resolvedPath'..." -ForegroundColor Cyan
 
 $scannedFilesList = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 $dirStack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
@@ -205,6 +214,8 @@ while ($dirStack.Count -gt 0) {
 }
 
 $allMediaFiles = @($scannedFilesList | Sort-Object -Property FullName)
+Write-Host "[1/4] Found $($allMediaFiles.Count) photo file(s)." -ForegroundColor Green
+Write-Host "[2/4] Grouping JPG+RAW photo units..." -ForegroundColor Cyan
 $photoUnits    = @(Group-MediaPhotoUnits -Files $allMediaFiles -Database $sorterDb)
 
 $stats = [ordered]@{
@@ -222,6 +233,7 @@ $stats = [ordered]@{
     TagsDictionaryPath       = $TagsDictionaryPath
     BudgetLedgerPath         = $BudgetLedgerPath
 }
+Write-Host "[2/4] Grouped into $($stats.PhotoUnitsTotal) photo unit(s) ($($stats.PairsGrouped) JPG+RAW pairs)." -ForegroundColor Green
 
 if ($photoUnits.Count -eq 0) {
     Write-SorterLog -Message "No supported photo files found in '$resolvedPath'." -Level "WARN" -LogFile $LogPath
@@ -250,7 +262,9 @@ foreach ($unit in $photoUnits) {
     }
 }
 
-$existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray() -ShowProgress $true -LogFile $LogPath
+Write-Host "[3/4] Reading existing photo/XMP tags via ExifTool ($($pathsToReadTags.Count) files)..." -ForegroundColor Cyan
+$existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray() -ShowProgress $true -ProgressActivity "[3/4] Reading existing photo/XMP tags" -LogFile $LogPath
+Write-Host "[3/4] Loaded existing metadata for $($existingTagMap.Count) file(s)." -ForegroundColor Green
 
 foreach ($entry in $existingTagMap.Values) {
     foreach ($pn in $entry.DetectedPeopleNames) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
@@ -281,10 +295,19 @@ $saveTaggingState = {
     Export-BudgetLedger -Ledger $budgetLedger -LedgerPath $BudgetLedgerPath -LogFile $LogPath
 }
 
+Write-Host "[4/4] Processing $($photoUnits.Count) photo unit(s)..." -ForegroundColor Cyan
+$unitIdx = 0
+$totalUnits = $photoUnits.Count
+
 try {
     if (-not $WhatIfPreference) { $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool }
 
     foreach ($unit in $photoUnits) {
+        $unitIdx++
+        if (($unitIdx -eq 1) -or ($unitIdx % 10 -eq 0) -or ($unitIdx -eq $totalUnits)) {
+            $pct = [int][Math]::Floor(($unitIdx * 100.0) / [Math]::Max(1, $totalUnits))
+            Write-Progress -Id 43 -Activity "[4/4] Tagging photos" -Status "$unitIdx/$totalUnits ($pct%) | Cloud=$($stats.TaggedViaCloud) GPU=$($stats.TaggedViaLocalGpu) NAS=$($stats.TaggedViaNasFallback) Cache=$($stats.CacheHits) Skip=$($stats.SkippedAlreadyTagged) Corrupt=$($stats.SkippedUnsupportedFormat)" -PercentComplete $pct
+        }
         try {
             $allUnitFiles = @($unit.RasterFiles) + @($unit.RawFiles)
 
@@ -364,7 +387,9 @@ try {
                 $imgPayload  = Get-ResizedImageBase64 -FilePath $previewFile.FullName -MaxDimension $MaxImageDimension -ExifToolBinary $resolvedExifTool
                 if ($null -eq $imgPayload) {
                     $stats.SkippedUnsupportedFormat++
-                    Write-SorterLog -Message "Skipping '$($unit.BaseName)' ('$($previewFile.Name)'): could not extract or decode a valid image preview (corrupted, video, or non-image file)." -Level "WARN" -LogFile $LogPath
+                    $warnSkipMsg = "Skipping '$($previewFile.FullName)': could not extract or decode a valid image preview (corrupted/truncated JPEG, video, or non-image file)."
+                    Write-Host "  [WARN] $warnSkipMsg" -ForegroundColor Yellow
+                    Write-SorterLog -Message $warnSkipMsg -Level "WARN" -LogFile $LogPath
                     continue
                 }
 
@@ -512,6 +537,7 @@ try {
     }
 }
 finally {
+    Write-Progress -Id 43 -Activity "[4/4] Tagging photos" -Completed
     Stop-ExifToolStayOpenSession -Session $exifSession
     if (-not $WhatIfPreference) { & $saveTaggingState }
 }

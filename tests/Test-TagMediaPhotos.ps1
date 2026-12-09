@@ -50,9 +50,9 @@ function Assert-True {
 }
 
 function New-MinimalValidJpegBytes {
-    # Minimal valid 1x1 baseline JPEG (286 bytes) - works cross-platform without System.Drawing
+    # Minimal valid 1x1 baseline JPEG with EOI (FF D9) - works cross-platform without System.Drawing
     $b64 = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA="
-    return [Convert]::FromBase64String($b64)
+    return [byte[]]([Convert]::FromBase64String($b64) + [byte[]](0xFF, 0xD9))
 }
 
 function New-MinimalJpegFile {
@@ -536,12 +536,13 @@ try {
     $filterDir = Join-Path -Path $testRoot -ChildPath "FilterTest"
     New-Item -Path $filterDir -ItemType Directory -Force | Out-Null
 
-    $fJpg  = Join-Path -Path $filterDir -ChildPath "photo1.jpg"
-    $fPng  = Join-Path -Path $filterDir -ChildPath "photo2.png"
-    $fHeic = Join-Path -Path $filterDir -ChildPath "photo3.heic"
-    $fWebp = Join-Path -Path $filterDir -ChildPath "photo4.webp"
-    $fMp4  = Join-Path -Path $filterDir -ChildPath "clip1.mp4"
-    $fBad  = Join-Path -Path $filterDir -ChildPath "disguised_video.jpg"
+    $fJpg   = Join-Path -Path $filterDir -ChildPath "photo1.jpg"
+    $fPng   = Join-Path -Path $filterDir -ChildPath "photo2.png"
+    $fHeic  = Join-Path -Path $filterDir -ChildPath "photo3.heic"
+    $fWebp  = Join-Path -Path $filterDir -ChildPath "photo4.webp"
+    $fMp4   = Join-Path -Path $filterDir -ChildPath "clip1.mp4"
+    $fBad   = Join-Path -Path $filterDir -ChildPath "disguised_video.jpg"
+    $fTrunc = Join-Path -Path $filterDir -ChildPath "truncated.jpg"
 
     New-MinimalJpegFile -FilePath $fJpg
     # Minimal 1x1 PNG
@@ -557,8 +558,11 @@ try {
     $mp4Bytes = [byte[]](0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00)
     [System.IO.File]::WriteAllBytes($fMp4, $mp4Bytes)
     [System.IO.File]::WriteAllBytes($fBad, $mp4Bytes)
+    # Truncated JPEG (valid SOI header FF D8 FF, missing EOI marker FF D9)
+    $validJpgBytes = New-MinimalValidJpegBytes
+    [System.IO.File]::WriteAllBytes($fTrunc, [byte[]]$validJpgBytes[0..($validJpgBytes.Length - 3)])
 
-    # 7A: -FileTypeFilter LocalLlmSafe skips .heic/.webp/.mp4 at scan time and skips disguised video via magic bytes
+    # 7A: -FileTypeFilter LocalLlmSafe skips .heic/.webp/.mp4 at scan time and skips disguised video + truncated JPEG via magic/EOI check
     $filterDict = Join-Path -Path $filterDir -ChildPath ".smartmediasorter_tags.json"
     $gpuBefore7 = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
     $filterStatsA = & $taggerScript `
@@ -574,11 +578,11 @@ try {
         -PassThru
 
     $gpuAfter7A = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
-    Assert-True ($filterStatsA.TotalFilesScanned -eq 3) "LocalLlmSafe scanned only .jpg/.png files (3 files, excluding .heic/.webp/.mp4)"
+    Assert-True ($filterStatsA.TotalFilesScanned -eq 4) "LocalLlmSafe scanned only .jpg/.png files (4 files, excluding .heic/.webp/.mp4)"
     Assert-True ($filterStatsA.TaggedViaLocalGpu -eq 2) "Valid .jpg and .png were sent to local LLM (2 calls)"
-    Assert-True ($filterStatsA.SkippedUnsupportedFormat -eq 1) "Disguised MP4 video with .jpg extension was blocked by magic-byte validation"
+    Assert-True ($filterStatsA.SkippedUnsupportedFormat -eq 2) "Disguised MP4 video and truncated JPEG (missing FF D9) were blocked pre-flight"
     Assert-True ($filterStatsA.Errors -eq 0) "Zero errors during LocalLlmSafe test"
-    Assert-True (($gpuAfter7A - $gpuBefore7) -eq 2) "Mock GPU server received exactly 2 valid image requests (disguised video never sent)"
+    Assert-True (($gpuAfter7A - $gpuBefore7) -eq 2) "Mock GPU server received exactly 2 valid image requests (corrupt/disguised files never sent)"
 
     # 7B: -IncludeExtensions with unsupported .mp4 ignores .mp4 and includes only .png
     $filterStatsB = & $taggerScript `
@@ -609,9 +613,9 @@ try {
         -WhatIf `
         -PassThru
     $gpuAfter7C = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
-    Assert-True ($filterStatsC.TotalFilesScanned -eq 3) "AllPhotos minus .webp/.png scanned photo1.jpg, photo3.heic, disguised_video.jpg"
-    Assert-True ($filterStatsC.TaggedViaLocalGpu -eq 1 -and ($gpuAfter7C - $gpuBefore7C) -eq 1) "Only valid JPEG reached local LLM; HEIC and disguised video were blocked pre-flight"
-    Assert-True ($filterStatsC.SkippedUnsupportedFormat -eq 2 -and $filterStatsC.Errors -eq 0) "HEIC and disguised video counted as SkippedUnsupportedFormat (2) with 0 errors"
+    Assert-True ($filterStatsC.TotalFilesScanned -eq 4) "AllPhotos minus .webp/.png scanned photo1.jpg, photo3.heic, disguised_video.jpg, truncated.jpg"
+    Assert-True ($filterStatsC.TaggedViaLocalGpu -eq 1 -and ($gpuAfter7C - $gpuBefore7C) -eq 1) "Only valid JPEG reached local LLM; HEIC, truncated JPEG, and disguised video were blocked pre-flight"
+    Assert-True ($filterStatsC.SkippedUnsupportedFormat -eq 3 -and $filterStatsC.Errors -eq 0) "HEIC, truncated JPEG, and disguised video counted as SkippedUnsupportedFormat (3) with 0 errors"
 
     # --- TEST 8: Central Tags Dictionary Path Resolution (CLI, EnvVar, CentralDefault, LocalFallback) ---
     Write-Host "`nRunning Test 8: Central Tags Dictionary Path Resolution..." -ForegroundColor Cyan

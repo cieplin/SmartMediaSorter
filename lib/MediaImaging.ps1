@@ -304,11 +304,34 @@ function Get-BitmapPerceptualSignature {
     }
 }
 
+function Test-JpegHasEoiMarker {
+    <#
+    .SYNOPSIS
+        Verifies that a JPEG byte range contains an End-Of-Image (FF D9) marker after SearchStart.
+        Scans backwards from SearchEnd so valid JPEGs complete in 1 iteration while still supporting
+        Motion Photos / trailing metadata after FF D9.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$Buffer,
+        [Parameter()][int]$SearchStart = 2,
+        [Parameter()][int]$SearchEnd = -1
+    )
+    $end = if ($SearchEnd -lt 0 -or $SearchEnd -gt $Buffer.Length) { $Buffer.Length } else { $SearchEnd }
+    $start = [Math]::Max(0, $SearchStart)
+    if (($end - $start) -lt 2) { return $false }
+    for ($i = $end - 2; $i -ge $start; $i--) {
+        if ($Buffer[$i] -eq 0xFF -and $Buffer[$i + 1] -eq 0xD9) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Test-IsStandardJpegStream {
     <#
     .SYNOPSIS
         Validates that a byte range is a standard 8-bit baseline/progressive JPEG (1-channel grayscale
-        or 3-channel YCbCr with IDs 1,2,3) before passing to GDI+/libjpeg.
+        or 3-channel YCbCr with IDs 1,2,3) with a valid EOI marker before passing to GDI+/libjpeg.
     #>
     param(
         [Parameter(Mandatory = $true)][byte[]]$Buffer,
@@ -356,7 +379,8 @@ function Test-IsStandardJpegStream {
         elseif ($marker -eq 0xDA) {
             if (-not $foundValidSof) { return $false }
             $sosComp = $Buffer[$pos + 2]
-            return ($sosComp -eq 1 -or $sosComp -eq 3)
+            if ($sosComp -ne 1 -and $sosComp -ne 3) { return $false }
+            return (Test-JpegHasEoiMarker -Buffer $Buffer -SearchStart ($pos + $segLen) -SearchEnd $end)
         }
         $pos += $segLen
     }
