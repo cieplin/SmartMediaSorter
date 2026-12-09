@@ -15,7 +15,7 @@
 .EXAMPLE
     .\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -WhatIf
 .EXAMPLE
-    .\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -TagsDictionaryPath "X:\.smartmediasorter_tags.json" -RemoveLocalDictionaries
+    .\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -TagsDictionaryPath "X:\Pictures\.smartmediasorter_tags.json" -RemoveLocalDictionaries
 #>
 
 [CmdletBinding(SupportsShouldProcess = $true, ConfirmImpact = 'Low')]

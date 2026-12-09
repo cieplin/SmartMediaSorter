@@ -24,7 +24,7 @@ function Get-TuiDefaultPaths {
         return @{
             SourcePath         = "X:\Photos"
             DestinationPath    = "X:\Pictures"
-            TagsDictionaryPath = if (-not [string]::IsNullOrWhiteSpace($envTagsDict)) { $envTagsDict.Trim() } else { "X:\.smartmediasorter_tags.json" }
+            TagsDictionaryPath = if (-not [string]::IsNullOrWhiteSpace($envTagsDict)) { $envTagsDict.Trim() } else { "X:\Pictures\.smartmediasorter_tags.json" }
         }
     }
     $linuxPhotosExists = Test-Path -LiteralPath "/photos" -PathType Container
