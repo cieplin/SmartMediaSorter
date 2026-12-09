@@ -92,147 +92,30 @@ if (-not (Test-Path -LiteralPath $commonModulePath -PathType Leaf)) {
 $script:NativeRawExtensions = @(".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
 $script:AllRawExtensions    = $script:NativeRawExtensions + @(".dng")
 
-function Start-SyncExifToolSession {
-    param([Parameter(Mandatory = $true)][string]$ExifToolBinary)
-    $psi = [System.Diagnostics.ProcessStartInfo]::new()
-    $psi.FileName = $ExifToolBinary
-    $psi.ArgumentList.Add("-stay_open")
-    $psi.ArgumentList.Add("True")
-    $psi.ArgumentList.Add("-@")
-    $psi.ArgumentList.Add("-")
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
-    $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    $psi.CreateNoWindow = $true
-    return [PSCustomObject]@{
-        Process    = [System.Diagnostics.Process]::Start($psi)
-        CommandSeq = 0
-    }
-}
-
-function Invoke-SyncExifToolCommand {
+function Copy-SyncSidecar {
+    [CmdletBinding(SupportsShouldProcess = $true)]
     param(
-        [Parameter(Mandatory = $true)][PSCustomObject]$Session,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
+        [string]$From, [string]$To, [string]$StatKey, [bool]$Remove, [string]$Note = ""
     )
-    $Session.CommandSeq++
-    $seq = $Session.CommandSeq
-    $sentinel = "{ready$seq}"
-    foreach ($a in $Arguments) {
-        $Session.Process.StandardInput.WriteLine($a)
-    }
-    $Session.Process.StandardInput.WriteLine("-execute$seq")
-    $Session.Process.StandardInput.Flush()
-
-    $out = [System.Collections.Generic.List[string]]::new()
-    while ($true) {
-        $line = $Session.Process.StandardOutput.ReadLine()
-        if ($null -eq $line) { throw "ExifTool stay_open process terminated unexpectedly." }
-        if ($line.Trim() -eq $sentinel) { break }
-        $out.Add($line)
-    }
-    return ($out -join [Environment]::NewLine)
-}
-
-function Stop-SyncExifToolSession {
-    param([AllowNull()][PSCustomObject]$Session)
-    if ($null -eq $Session -or $null -eq $Session.Process) { return }
-    try {
-        if (-not $Session.Process.HasExited) {
-            $Session.Process.StandardInput.WriteLine("-stay_open")
-            $Session.Process.StandardInput.WriteLine("False")
-            $Session.Process.StandardInput.Flush()
-            [void]$Session.Process.WaitForExit(5000)
-        }
-    } catch {}
-    finally {
-        try { if (-not $Session.Process.HasExited) { $Session.Process.Kill() } } catch {}
-        $Session.Process.Dispose()
-    }
-}
-
-function Read-XmpTagLists {
-    param(
-        [Parameter(Mandatory = $true)][PSCustomObject]$Session,
-        [Parameter(Mandatory = $true)][string]$FilePath
-    )
-    $jsonOut = Invoke-SyncExifToolCommand -Session $Session -Arguments @(
-        "-q", "-q", "-j",
-        "-charset", "filename=UTF8",
-        "-XMP-dc:Subject",
-        "-XMP-lr:HierarchicalSubject",
-        $FilePath
-    )
-    $subjects = [System.Collections.Generic.List[string]]::new()
-    $hiers    = [System.Collections.Generic.List[string]]::new()
-    $trimmed  = $jsonOut.Trim()
-    if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $trimmed.StartsWith("[")) {
-        $parsed = ConvertFrom-Json -InputObject $trimmed
-        if ($parsed.Count -gt 0) {
-            $item = $parsed[0]
-            if ($null -ne $item.PSObject.Properties["Subject"] -and $null -ne $item.Subject) {
-                foreach ($v in @($item.Subject)) {
-                    $s = ([string]$v).Trim()
-                    if ($s -and -not $subjects.Contains($s)) { $subjects.Add($s) }
-                }
-            }
-            if ($null -ne $item.PSObject.Properties["HierarchicalSubject"] -and $null -ne $item.HierarchicalSubject) {
-                foreach ($v in @($item.HierarchicalSubject)) {
-                    $s = ([string]$v).Trim()
-                    if ($s -and -not $hiers.Contains($s)) { $hiers.Add($s) }
-                }
-            }
+    if ($PSCmdlet.ShouldProcess("$From -> $To", "Copy XMP sidecar")) {
+        Copy-Item -LiteralPath $From -Destination $To -Force
+        $stats[$StatKey]++
+        Write-SorterLog -Message "Copied '$From' -> '$To' $Note".TrimEnd() -Level "COPIED" -LogFile $LogPath
+        if ($Remove) {
+            Remove-Item -LiteralPath $From -Force
+            $stats.SourceSidecarsRemoved++
         }
     }
-    return [PSCustomObject]@{
-        Subjects            = @($subjects.ToArray())
-        HierarchicalSubject = @($hiers.ToArray())
+    else {
+        Write-SorterLog -Message "WhatIf: Would copy '$From' -> '$To'." -Level "WHATIF" -LogFile $LogPath
     }
 }
 
-function Write-MergedTagsToXmp {
-    param(
-        [Parameter(Mandatory = $true)][PSCustomObject]$Session,
-        [Parameter(Mandatory = $true)][string]$TargetXmpPath,
-        [Parameter()][AllowEmptyCollection()][string[]]$Subjects = @(),
-        [Parameter()][AllowEmptyCollection()][string[]]$HierarchicalSubject = @()
-    )
-    $args = [System.Collections.Generic.List[string]]::new()
-    $args.Add("-charset"); $args.Add("filename=UTF8")
-    $args.Add("-charset"); $args.Add("iptc=UTF8")
-    $args.Add("-codedcharacterset=utf8")
-    $args.Add("-overwrite_original")
-    $args.Add("-XMP-dc:Subject=")
-    $args.Add("-XMP-lr:HierarchicalSubject=")
-    foreach ($s in $Subjects) { $args.Add("-XMP-dc:Subject=$s") }
-    foreach ($h in $HierarchicalSubject) { $args.Add("-XMP-lr:HierarchicalSubject=$h") }
-    $args.Add($TargetXmpPath)
-    [void](Invoke-SyncExifToolCommand -Session $Session -Arguments $args.ToArray())
-}
-
-if ([string]::IsNullOrWhiteSpace($LogPath)) {
-    $scriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
-    $runTimestamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
-    $LogPath = Join-Path -Path $scriptRoot -ChildPath "SyncMediaXmpSidecars_$runTimestamp.log"
-}
-$logDir = Split-Path -Path $LogPath -Parent
-if ($logDir -and -not (Test-Path -LiteralPath $logDir -PathType Container)) {
-    New-Item -Path $logDir -ItemType Directory -Force -WhatIf:$false | Out-Null
-}
-if (-not (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
-    New-Item -Path $LogPath -ItemType File -Force -WhatIf:$false | Out-Null
-}
-
+$LogPath = Initialize-MediaLog -LogPath $LogPath -DefaultPrefix "SyncMediaXmpSidecars" -ScriptRoot $PSScriptRoot
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
     throw "Target directory does not exist: '$Path'"
 }
-$resolvedPath = Get-NormalizedPath -Path (Resolve-Path -LiteralPath $Path).Path
-if (Test-IsRecycleBinOrTrashPath -Path $resolvedPath) {
-    throw "Refusing to run inside Recycle Bin or trash directory: '$resolvedPath'"
-}
+$resolvedPath = Resolve-ValidatedMediaDirectory -Path $Path
 
 $resolvedExifTool = Resolve-ExifToolBinary -ConfiguredPath $ExifToolPath
 if ($null -eq $resolvedExifTool) {
@@ -255,45 +138,7 @@ $sorterDb = if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($Databas
 }
 
 # Scan RAW files
-$rawFilesList = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
-$dirStack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
-$dirStack.Push([System.IO.DirectoryInfo]::new($resolvedPath))
-
-while ($dirStack.Count -gt 0) {
-    $currDir = $dirStack.Pop()
-    if (Test-IsIgnoredDirectoryName -DirectoryName $currDir.Name) { continue }
-    if ($currDir.Name.Equals($DuplicateFolderName, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-
-    try {
-        foreach ($f in $currDir.GetFiles()) {
-            if ($f.Name.StartsWith('.')) { continue }
-            if ($f.Extension.ToLowerInvariant() -in $script:AllRawExtensions) {
-                $rawFilesList.Add($f)
-            }
-        }
-    }
-    catch {
-        Write-SorterLog -Message "Cannot list files in '$($currDir.FullName)': $($_.Exception.Message)" -Level "WARN" -LogFile $LogPath
-    }
-
-    if ($Recurse) {
-        try {
-            $subDirs = $currDir.GetDirectories()
-            for ($idx = $subDirs.Length - 1; $idx -ge 0; $idx--) {
-                $sub = $subDirs[$idx]
-                if (Test-IsIgnoredDirectoryName -DirectoryName $sub.Name) { continue }
-                if ($sub.Name.Equals($DuplicateFolderName, [System.StringComparison]::OrdinalIgnoreCase)) { continue }
-                if ([bool]($sub.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-                $dirStack.Push($sub)
-            }
-        }
-        catch {
-            Write-SorterLog -Message "Cannot list subdirectories in '$($currDir.FullName)': $($_.Exception.Message)" -Level "WARN" -LogFile $LogPath
-        }
-    }
-}
-
-$rawFiles = @($rawFilesList | Sort-Object -Property FullName)
+$rawFiles = @(Get-MediaFilesSafe -RootPath $resolvedPath -Recurse ([bool]$Recurse) -IncludeExtensions $script:AllRawExtensions -DuplicateFolderName $DuplicateFolderName -LogFile $LogPath)
 $stats = [ordered]@{
     RawFilesScanned       = $rawFiles.Count
     CopiedToBaseNameXmp   = 0
@@ -307,7 +152,7 @@ $stats = [ordered]@{
 }
 
 $dirsToRefresh = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$exifSession   = Start-SyncExifToolSession -ExifToolBinary $resolvedExifTool
+$exifSession   = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool
 
 try {
     foreach ($rf in $rawFiles) {
@@ -349,7 +194,7 @@ try {
                             $dngArgs.Add("-EXIF:XPKeywords=$($meta.Subjects -join ';')")
                         }
                         $dngArgs.Add($rf.FullName)
-                        [void](Invoke-SyncExifToolCommand -Session $exifSession -Arguments $dngArgs.ToArray())
+                        [void](Invoke-ExifToolStayOpenCommand -Session $exifSession -Arguments $dngArgs.ToArray())
 
                         if (-not $NoDatabase) {
                             $refreshed = Get-Item -LiteralPath $rf.FullName
@@ -374,56 +219,18 @@ try {
 
             # Native RAW sidecar conversion / synchronization
             if ($Mode -eq "FullNameToBaseName") {
-                if (-not $hasFull) { continue }
-                if ($PSCmdlet.ShouldProcess("$fullXmp -> $stemXmp", "Copy FullName XMP to BaseName XMP")) {
-                    Copy-Item -LiteralPath $fullXmp -Destination $stemXmp -Force
-                    $stats.CopiedToBaseNameXmp++
-                    Write-SorterLog -Message "Copied '$fullXmp' -> '$stemXmp' (ON1/Lightroom format)." -Level "COPIED" -LogFile $LogPath
-                    if ($RemoveSourceSidecar) {
-                        Remove-Item -LiteralPath $fullXmp -Force
-                        $stats.SourceSidecarsRemoved++
-                    }
-                }
-                else {
-                    Write-SorterLog -Message "WhatIf: Would copy '$fullXmp' -> '$stemXmp'." -Level "WHATIF" -LogFile $LogPath
-                }
+                if ($hasFull) { Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $RemoveSourceSidecar -Note "(ON1/Lightroom format)" }
             }
             elseif ($Mode -eq "BaseNameToFullName") {
-                if (-not $hasStem) { continue }
-                if ($PSCmdlet.ShouldProcess("$stemXmp -> $fullXmp", "Copy BaseName XMP to FullName XMP")) {
-                    Copy-Item -LiteralPath $stemXmp -Destination $fullXmp -Force
-                    $stats.CopiedToFullNameXmp++
-                    Write-SorterLog -Message "Copied '$stemXmp' -> '$fullXmp' (digiKam/Immich format)." -Level "COPIED" -LogFile $LogPath
-                    if ($RemoveSourceSidecar) {
-                        Remove-Item -LiteralPath $stemXmp -Force
-                        $stats.SourceSidecarsRemoved++
-                    }
-                }
-                else {
-                    Write-SorterLog -Message "WhatIf: Would copy '$stemXmp' -> '$fullXmp'." -Level "WHATIF" -LogFile $LogPath
-                }
+                if ($hasStem) { Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $RemoveSourceSidecar -Note "(digiKam/Immich format)" }
             }
             else {
                 # Mode = SyncBoth
                 if ($hasFull -and -not $hasStem) {
-                    if ($PSCmdlet.ShouldProcess("$fullXmp -> $stemXmp", "Create ON1 <BaseName>.xmp from <FullName>.xmp")) {
-                        Copy-Item -LiteralPath $fullXmp -Destination $stemXmp -Force
-                        $stats.CopiedToBaseNameXmp++
-                        Write-SorterLog -Message "Synced '$fullXmp' -> '$stemXmp'." -Level "COPIED" -LogFile $LogPath
-                    }
-                    else {
-                        Write-SorterLog -Message "WhatIf: Would create '$stemXmp' from '$fullXmp'." -Level "WHATIF" -LogFile $LogPath
-                    }
+                    Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $false
                 }
                 elseif ($hasStem -and -not $hasFull) {
-                    if ($PSCmdlet.ShouldProcess("$stemXmp -> $fullXmp", "Create <FullName>.xmp from <BaseName>.xmp")) {
-                        Copy-Item -LiteralPath $stemXmp -Destination $fullXmp -Force
-                        $stats.CopiedToFullNameXmp++
-                        Write-SorterLog -Message "Synced '$stemXmp' -> '$fullXmp'." -Level "COPIED" -LogFile $LogPath
-                    }
-                    else {
-                        Write-SorterLog -Message "WhatIf: Would create '$fullXmp' from '$stemXmp'." -Level "WHATIF" -LogFile $LogPath
-                    }
+                    Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $false
                 }
                 else {
                     # Both exist: merge Subject & HierarchicalSubject union and write to both if they differ
@@ -469,7 +276,7 @@ try {
     }
 }
 finally {
-    Stop-SyncExifToolSession -Session $exifSession
+    Stop-ExifToolStayOpenSession -Session $exifSession
 }
 
 if (-not $WhatIfPreference -and -not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath) -and $dirsToRefresh.Count -gt 0) {

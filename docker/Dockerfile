@@ -11,7 +11,8 @@ RUN groupadd --gid 10001 appuser && \
     useradd --uid 10001 --gid appuser --shell /bin/false --create-home appuser
 
 WORKDIR /app
-COPY --chown=appuser:appuser SmartMediaCommon.ps1 Tag-MediaPhotos.ps1 Sync-MediaXmpSidecars.ps1 SmartMediaSorter.ps1 Find-MediaDuplicates.ps1 Remove-DuplicateFolders.ps1 ./
+COPY --chown=appuser:appuser lib/ ./lib/
+COPY --chown=appuser:appuser SmartMediaCommon.ps1 Start-SmartMediaUI.ps1 Tag-MediaPhotos.ps1 Sync-MediaXmpSidecars.ps1 SmartMediaSorter.ps1 Find-MediaDuplicates.ps1 Remove-DuplicateFolders.ps1 ./
 
 USER appuser
 
