@@ -96,7 +96,8 @@ if ($null -eq $resolvedExifTool) {
 
 if (-not $NoDatabase -and [string]::IsNullOrWhiteSpace($DatabasePath)) { $DatabasePath = Join-Path -Path $resolvedPath -ChildPath ".smartmediasorter_db.json" }
 elseif (-not [string]::IsNullOrWhiteSpace($DatabasePath))              { $DatabasePath = Get-NormalizedPath -Path $DatabasePath }
-$TagsDictionaryPath = if ([string]::IsNullOrWhiteSpace($TagsDictionaryPath)) { Join-Path -Path $resolvedPath -ChildPath ".smartmediasorter_tags.json" } else { Get-NormalizedPath -Path $TagsDictionaryPath }
+$tagsDictResolution = Resolve-DefaultTagsDictionaryPath -ConfiguredPath $TagsDictionaryPath -FallbackDirectory $resolvedPath
+$TagsDictionaryPath = $tagsDictResolution.Path
 $BudgetLedgerPath   = if ([string]::IsNullOrWhiteSpace($BudgetLedgerPath))   { Join-Path -Path $resolvedPath -ChildPath ".smartmediasorter_budget.json" } else { Get-NormalizedPath -Path $BudgetLedgerPath }
 
 $geminiApiKey = if (-not [string]::IsNullOrWhiteSpace($ApiKeyEnvVar))      { [Environment]::GetEnvironmentVariable($ApiKeyEnvVar) }      else { "" }
@@ -108,7 +109,10 @@ $effectiveNasModel = if (-not [string]::IsNullOrWhiteSpace($NasFallbackModel)) {
 $cloudBudgetCapUsd = [Math]::Round($MonthlyCloudBudgetUsd * ([decimal]$CloudBudgetThresholdPercent / 100.0), 4)
 $currentMonthKey   = [datetime]::UtcNow.ToString("yyyy-MM")
 
-Write-SorterLog -Message "Starting Tag-MediaPhotos (Path='$resolvedPath', RoutingMode=$RoutingMode, CloudModel=$CloudModel, Thinking=$GeminiThinkingLevel, BudgetCap=`$$cloudBudgetCapUsd/$MonthlyCloudBudgetUsd, Local=$LocalProvider@$LocalGpuEndpoint, Lang=$Language, MaxTags=$MaxTags, ExistingTagMode=$ExistingTagMode, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
+Write-SorterLog -Message "Starting Tag-MediaPhotos (Path='$resolvedPath', TagsDictionary='$TagsDictionaryPath' [$($tagsDictResolution.Source)], RoutingMode=$RoutingMode, CloudModel=$CloudModel, Thinking=$GeminiThinkingLevel, BudgetCap=`$$cloudBudgetCapUsd/$MonthlyCloudBudgetUsd, Local=$LocalProvider@$LocalGpuEndpoint, Lang=$Language, MaxTags=$MaxTags, ExistingTagMode=$ExistingTagMode, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
+if ($tagsDictResolution.Source -eq "LocalFallback") {
+    Write-SorterLog -Message "Central tags dictionary root is unavailable; using local fallback '$TagsDictionaryPath'. Set -TagsDictionaryPath or SMARTMEDIA_TAGS_DICTIONARY_PATH to configure a central path." -Level "WARN" -LogFile $LogPath
+}
 
 $sorterDb      = if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath)) { Import-SorterDatabase -DbFilePath $DatabasePath -LogFile $LogPath } else { New-EmptySorterDatabase }
 $tagDictionary = Import-TagDictionary -DictPath $TagsDictionaryPath -Lang $Language -LogFile $LogPath

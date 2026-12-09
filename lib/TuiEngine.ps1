@@ -19,16 +19,19 @@ function Test-TuiNonInteractive {
 }
 
 function Get-TuiDefaultPaths {
+    $envTagsDict = [Environment]::GetEnvironmentVariable("SMARTMEDIA_TAGS_DICTIONARY_PATH")
     if ($IsWindows) {
         return @{
-            SourcePath      = "X:\Photos"
-            DestinationPath = "X:\Pictures"
+            SourcePath         = "X:\Photos"
+            DestinationPath    = "X:\Pictures"
+            TagsDictionaryPath = if (-not [string]::IsNullOrWhiteSpace($envTagsDict)) { $envTagsDict.Trim() } else { "X:\.smartmediasorter_tags.json" }
         }
     }
     $linuxPhotosExists = Test-Path -LiteralPath "/photos" -PathType Container
     return @{
-        SourcePath      = if ($linuxPhotosExists) { "/photos" } else { (Get-Location).Path }
-        DestinationPath = "/photos"
+        SourcePath         = if ($linuxPhotosExists) { "/photos" } else { (Get-Location).Path }
+        DestinationPath    = "/photos"
+        TagsDictionaryPath = if (-not [string]::IsNullOrWhiteSpace($envTagsDict)) { $envTagsDict.Trim() } else { "/photos/.smartmediasorter_tags.json" }
     }
 }
 
@@ -104,6 +107,7 @@ function New-DefaultTuiConfig {
                 FileTypeFilter      = "AllPhotos"
                 IncludeExtensions   = ""
                 ExcludeExtensions   = ""
+                TagsDictionaryPath  = $defaults.TagsDictionaryPath
                 ForceRetag          = $false
             }
             SyncXmp = @{
@@ -425,6 +429,9 @@ function Get-TuiToolSplat {
             if (-not [string]::IsNullOrWhiteSpace($o.ExcludeExtensions)) {
                 $exclArr = @(([string]$o.ExcludeExtensions -split '[,;\s]+') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 if ($exclArr.Count -gt 0) { $p["ExcludeExtensions"] = $exclArr }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($o.TagsDictionaryPath)) {
+                $p["TagsDictionaryPath"] = [string]$o.TagsDictionaryPath
             }
             if ($o.ForceRetag) { $p["ForceRetag"] = [switch]::new($true) }
         }
