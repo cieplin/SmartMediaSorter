@@ -68,6 +68,13 @@ try {
     $esc = Format-TuiCommandPreview -ScriptName "X.ps1" -Parameters ([ordered]@{ Path = 'a "b" $c' })
     Assert-True ($esc -eq '.\X.ps1 -Path "a `"b`" `$c"') "Preview escapes quotes and dollar signs"
 
+    $cfg.Tools.Tagger.FileTypeFilter = "LocalLlmSafe"
+    $cfg.Tools.Tagger.IncludeExtensions = ".jpg, .png"
+    $cfg.Tools.Tagger.ExcludeExtensions = ".heic"
+    $taggerSplat = Get-TuiToolSplat -ToolId "Tagger" -Config $cfg
+    $taggerPreview = Format-TuiCommandPreview -ScriptName $taggerSplat.ScriptName -Parameters $taggerSplat.Parameters -WhatIf $true
+    Assert-True ($taggerPreview -match '-FileTypeFilter "LocalLlmSafe"' -and $taggerPreview -match '-IncludeExtensions "\.jpg","\.png"' -and $taggerPreview -match '-ExcludeExtensions "\.heic"') "Tagger preview includes FileTypeFilter, IncludeExtensions, and ExcludeExtensions"
+
     Write-Host "`nTest 4: Piped-stdin end-to-end run (Sorter -WhatIf, quit with Q)..." -ForegroundColor Cyan
     $src = Join-Path $testRoot "src"; $dst = Join-Path $testRoot "dst"
     New-Item -Path $src, $dst -ItemType Directory -Force | Out-Null

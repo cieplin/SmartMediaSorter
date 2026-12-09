@@ -2,10 +2,12 @@
 # Tag normalization, Polish/multilingual morphology, immutable People-tag protection,
 # .smartmediasorter_tags.json persistence, ExifTool batch tag I/O, and JPG+RAW PhotoUnit pairing.
 
-$script:RasterExtensions   = @(".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif")
-$script:RawExtensions      = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
-$script:AllSupportedExts   = $script:RasterExtensions + $script:RawExtensions
-$script:PeopleRootTagNames = @("people", "osoby", "faces", "twarze", "person", "osoba")
+$script:RasterExtensions       = @(".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif")
+$script:LocalLlmSafeRasterExts = @(".jpg", ".jpeg", ".png")
+$script:RawExtensions          = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
+$script:AllSupportedExts       = $script:RasterExtensions + $script:RawExtensions
+$script:LocalLlmSafeExts       = $script:LocalLlmSafeRasterExts + $script:RawExtensions
+$script:PeopleRootTagNames     = @("people", "osoby", "faces", "twarze", "person", "osoba")
 
 function Remove-Diacritics {
     param([AllowEmptyString()][string]$Text)

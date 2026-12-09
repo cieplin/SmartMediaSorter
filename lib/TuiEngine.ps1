@@ -101,6 +101,9 @@ function New-DefaultTuiConfig {
                 MaxTags             = 8
                 ExistingTagMode     = "Complete"
                 RawSidecarNaming    = "Auto"
+                FileTypeFilter      = "AllPhotos"
+                IncludeExtensions   = ""
+                ExcludeExtensions   = ""
                 ForceRetag          = $false
             }
             SyncXmp = @{
@@ -412,6 +415,17 @@ function Get-TuiToolSplat {
             $p["MaxTags"] = [int]$o.MaxTags
             $p["ExistingTagMode"] = [string]$o.ExistingTagMode
             $p["RawSidecarNaming"] = [string]$o.RawSidecarNaming
+            if (-not [string]::IsNullOrWhiteSpace($o.FileTypeFilter) -and $o.FileTypeFilter -ne "AllPhotos") {
+                $p["FileTypeFilter"] = [string]$o.FileTypeFilter
+            }
+            if (-not [string]::IsNullOrWhiteSpace($o.IncludeExtensions)) {
+                $inclArr = @(([string]$o.IncludeExtensions -split '[,;\s]+') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($inclArr.Count -gt 0) { $p["IncludeExtensions"] = $inclArr }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($o.ExcludeExtensions)) {
+                $exclArr = @(([string]$o.ExcludeExtensions -split '[,;\s]+') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                if ($exclArr.Count -gt 0) { $p["ExcludeExtensions"] = $exclArr }
+            }
             if ($o.ForceRetag) { $p["ForceRetag"] = [switch]::new($true) }
         }
         '^(SyncXmp|Sync-MediaXmpSidecars(\.ps1)?)$' {
@@ -448,6 +462,13 @@ function Format-TuiCommandPreview {
         elseif ($val -is [string]) {
             $escaped = $val -replace '`', '``' -replace '"', '`"' -replace '\$', '`$'
             $parts.Add(("-{0} `"{1}`"" -f $key, $escaped))
+        }
+        elseif ($val -is [System.Array]) {
+            $items = @($val | ForEach-Object {
+                $escaped = ([string]$_) -replace '`', '``' -replace '"', '`"' -replace '\$', '`$'
+                "`"$escaped`""
+            })
+            if ($items.Count -gt 0) { $parts.Add(("-{0} {1}" -f $key, ($items -join ","))) }
         }
         else {
             $parts.Add(("-{0} {1}" -f $key, $val))

@@ -60,6 +60,61 @@ function Extract-EmbeddedJpegBytesFromRaw {
     return $null
 }
 
+function Get-ImageBytesFormat {
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][byte[]]$Bytes)
+
+    if ($null -eq $Bytes -or $Bytes.Length -lt 4) {
+        return [PSCustomObject]@{ Format = "UNKNOWN"; MimeType = "application/octet-stream"; IsLocalLlmSafe = $false }
+    }
+
+    # JPEG: FF D8 FF
+    if ($Bytes[0] -eq 0xFF -and $Bytes[1] -eq 0xD8 -and $Bytes[2] -eq 0xFF) {
+        return [PSCustomObject]@{ Format = "JPEG"; MimeType = "image/jpeg"; IsLocalLlmSafe = $true }
+    }
+    # PNG: 89 50 4E 47 0D 0A 1A 0A
+    if ($Bytes.Length -ge 8 -and $Bytes[0] -eq 0x89 -and $Bytes[1] -eq 0x50 -and $Bytes[2] -eq 0x4E -and $Bytes[3] -eq 0x47 -and
+        $Bytes[4] -eq 0x0D -and $Bytes[5] -eq 0x0A -and $Bytes[6] -eq 0x1A -and $Bytes[7] -eq 0x0A) {
+        return [PSCustomObject]@{ Format = "PNG"; MimeType = "image/png"; IsLocalLlmSafe = $true }
+    }
+    # GIF: GIF8
+    if ($Bytes[0] -eq 0x47 -and $Bytes[1] -eq 0x49 -and $Bytes[2] -eq 0x46 -and $Bytes[3] -eq 0x38) {
+        return [PSCustomObject]@{ Format = "GIF"; MimeType = "image/gif"; IsLocalLlmSafe = $true }
+    }
+    # BMP: BM
+    if ($Bytes[0] -eq 0x42 -and $Bytes[1] -eq 0x4D) {
+        return [PSCustomObject]@{ Format = "BMP"; MimeType = "image/bmp"; IsLocalLlmSafe = $true }
+    }
+    # RIFF containers: WebP vs AVI video
+    if ($Bytes.Length -ge 12 -and $Bytes[0] -eq 0x52 -and $Bytes[1] -eq 0x49 -and $Bytes[2] -eq 0x46 -and $Bytes[3] -eq 0x46) {
+        $fourCc = [System.Text.Encoding]::ASCII.GetString($Bytes, 8, 4)
+        if ($fourCc -eq "WEBP") {
+            return [PSCustomObject]@{ Format = "WEBP"; MimeType = "image/webp"; IsLocalLlmSafe = $false }
+        }
+        if ($fourCc -eq "AVI ") {
+            return [PSCustomObject]@{ Format = "VIDEO"; MimeType = "video/x-msvideo"; IsLocalLlmSafe = $false }
+        }
+    }
+    # TIFF: II*\0 or MM\0*
+    if (($Bytes[0] -eq 0x49 -and $Bytes[1] -eq 0x49 -and $Bytes[2] -eq 0x2A -and $Bytes[3] -eq 0x00) -or
+        ($Bytes[0] -eq 0x4D -and $Bytes[1] -eq 0x4D -and $Bytes[2] -eq 0x00 -and $Bytes[3] -eq 0x2A)) {
+        return [PSCustomObject]@{ Format = "TIFF"; MimeType = "image/tiff"; IsLocalLlmSafe = $false }
+    }
+    # EBML (MKV / WebM video)
+    if ($Bytes[0] -eq 0x1A -and $Bytes[1] -eq 0x45 -and $Bytes[2] -eq 0xDF -and $Bytes[3] -eq 0xA3) {
+        return [PSCustomObject]@{ Format = "VIDEO"; MimeType = "video/x-matroska"; IsLocalLlmSafe = $false }
+    }
+    # ISOBMFF: ftyp at offset 4..7 (HEIC/HEIF/AVIF images vs MP4/MOV/M4V video)
+    if ($Bytes.Length -ge 12 -and $Bytes[4] -eq 0x66 -and $Bytes[5] -eq 0x74 -and $Bytes[6] -eq 0x79 -and $Bytes[7] -eq 0x70) {
+        $brand = [System.Text.Encoding]::ASCII.GetString($Bytes, 8, 4).ToLowerInvariant()
+        if ($brand -in @("heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "avif", "avis")) {
+            return [PSCustomObject]@{ Format = "HEIC"; MimeType = "image/heic"; IsLocalLlmSafe = $false }
+        }
+        return [PSCustomObject]@{ Format = "VIDEO"; MimeType = "video/mp4"; IsLocalLlmSafe = $false }
+    }
+
+    return [PSCustomObject]@{ Format = "UNKNOWN"; MimeType = "application/octet-stream"; IsLocalLlmSafe = $false }
+}
+
 function Get-ResizedImageBase64 {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -82,7 +137,12 @@ function Get-ResizedImageBase64 {
         $sourceBytes = [System.IO.File]::ReadAllBytes($FilePath)
     }
 
-    $mimeType = switch ($ext) { ".png" { "image/png" } ".webp" { "image/webp" } default { "image/jpeg" } }
+    $sourceFmt = Get-ImageBytesFormat -Bytes $sourceBytes
+    if ($sourceFmt.Format -in @("UNKNOWN", "VIDEO")) {
+        return $null
+    }
+
+    $mimeType = $sourceFmt.MimeType
     $resizedBytes = $null
 
     if ($IsWindows -and $MaxDimension -gt 0) {
@@ -132,10 +192,17 @@ function Get-ResizedImageBase64 {
     }
 
     $finalBytes = if ($null -ne $resizedBytes -and $resizedBytes.Length -gt 0) { $resizedBytes } else { $sourceBytes }
+    $finalFmt = Get-ImageBytesFormat -Bytes $finalBytes
+    if ($finalFmt.Format -in @("UNKNOWN", "VIDEO")) {
+        return $null
+    }
+
     return [PSCustomObject]@{
-        Base64     = [Convert]::ToBase64String($finalBytes)
-        MimeType   = $mimeType
-        ByteLength = $finalBytes.Length
-        Source     = $sourceKind
+        Base64         = [Convert]::ToBase64String($finalBytes)
+        MimeType       = $finalFmt.MimeType
+        DetectedFormat = $finalFmt.Format
+        IsLocalLlmSafe = $finalFmt.IsLocalLlmSafe
+        ByteLength     = $finalBytes.Length
+        Source         = $sourceKind
     }
 }
