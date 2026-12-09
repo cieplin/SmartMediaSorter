@@ -108,6 +108,54 @@ function Test-IsTagProtectedOrForbiddenForAi {
     return ($Dictionary["ProtectedPeopleTags"].Contains($clean) -or $Dictionary["ProtectedPeopleTags"].Contains($fold))
 }
 
+function Resolve-DefaultTagsDictionaryPath {
+    param(
+        [Parameter()][string]$ConfiguredPath = "",
+        [Parameter(Mandatory = $true)][string]$FallbackDirectory,
+        [Parameter()][string]$EnvVarName = "SMARTMEDIA_TAGS_DICTIONARY_PATH",
+        [Parameter()][string]$DefaultWindowsRoot = "X:\",
+        [Parameter()][string]$DefaultLinuxRoot = "/photos",
+        [Parameter()][string]$DefaultFileName = ".smartmediasorter_tags.json"
+    )
+
+    $resolveCandidate = {
+        param([string]$RawPath)
+        $trimmed = $RawPath.Trim()
+        if ($trimmed.EndsWith('\') -or $trimmed.EndsWith('/') -or (Test-Path -LiteralPath $trimmed -PathType Container)) {
+            return (Get-NormalizedPath -Path (Join-Path -Path $trimmed -ChildPath $DefaultFileName))
+        }
+        return (Get-NormalizedPath -Path $trimmed)
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ConfiguredPath)) {
+        return [PSCustomObject]@{
+            Path   = (& $resolveCandidate $ConfiguredPath)
+            Source = "CliParam"
+        }
+    }
+
+    $envVal = if (-not [string]::IsNullOrWhiteSpace($EnvVarName)) { [Environment]::GetEnvironmentVariable($EnvVarName) } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        return [PSCustomObject]@{
+            Path   = (& $resolveCandidate $envVal)
+            Source = "EnvVar:$EnvVarName"
+        }
+    }
+
+    $centralRoot = if ($IsWindows) { $DefaultWindowsRoot } else { $DefaultLinuxRoot }
+    if (-not [string]::IsNullOrWhiteSpace($centralRoot) -and (Test-Path -LiteralPath $centralRoot -PathType Container)) {
+        return [PSCustomObject]@{
+            Path   = (Get-NormalizedPath -Path (Join-Path -Path $centralRoot -ChildPath $DefaultFileName))
+            Source = "CentralDefault"
+        }
+    }
+
+    return [PSCustomObject]@{
+        Path   = (Get-NormalizedPath -Path (Join-Path -Path $FallbackDirectory -ChildPath $DefaultFileName))
+        Source = "LocalFallback"
+    }
+}
+
 function Import-TagDictionary {
     param([Parameter(Mandatory = $true)][string]$DictPath, [Parameter(Mandatory = $true)][string]$Lang, [Parameter(Mandatory = $true)][string]$LogFile)
     $dict = New-EmptyTagDictionary -Lang $Lang

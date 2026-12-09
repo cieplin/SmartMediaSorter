@@ -136,6 +136,7 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "Cycle"; Prop = "FileTypeFilter"; LabelKey = "FldFileTypeFilter"; Choices = @("AllPhotos", "LocalLlmSafe", "RasterOnly", "RawOnly") }
                 @{ Kind = "String"; Prop = "IncludeExtensions"; AllowEmpty = $true; LabelKey = "FldIncludeExts" }
                 @{ Kind = "String"; Prop = "ExcludeExtensions"; AllowEmpty = $true; LabelKey = "FldExcludeExts" }
+                @{ Kind = "String"; Prop = "TagsDictionaryPath"; AllowEmpty = $true; LabelKey = "FldTagsDictPath" }
                 @{ Kind = "Bool"; Prop = "ForceRetag"; LabelKey = "FldForceRetag" }
             )
         }

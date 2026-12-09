@@ -315,6 +315,7 @@ try {
     Write-Host "`nRunning Test 1: -WhatIf Mode..." -ForegroundColor Cyan
     $whatIfStats = & $taggerScript `
         -Path $libDir `
+        -TagsDictionaryPath $dictPath `
         -RoutingMode "CloudWithLocalFallback" `
         -CloudModel "gemini-4-hydrogen" `
         -GeminiThinkingLevel "low" `
@@ -338,6 +339,7 @@ try {
     Write-Host "`nRunning Test 2: Pub/Sub Billing Sync + 65% Cap Fallback + JPG+RAW Pair + Existing Tag Reuse..." -ForegroundColor Cyan
     $runStats = & $taggerScript `
         -Path $libDir `
+        -TagsDictionaryPath $dictPath `
         -RoutingMode "CloudWithLocalFallback" `
         -CloudModel "gemini-4-hydrogen" `
         -GeminiThinkingLevel "low" `
@@ -400,6 +402,7 @@ try {
     $gpuBefore    = $mockState.gpu_calls
     $rerunStats = & $taggerScript `
         -Path $libDir `
+        -TagsDictionaryPath $dictPath `
         -RoutingMode "CloudWithLocalFallback" `
         -GeminiApiBaseUrl $baseUrl `
         -CloudSpendSyncMode "LocalLedgerOnly" `
@@ -418,6 +421,7 @@ try {
 
     $nasStats = & $taggerScript `
         -Path $libDir `
+        -TagsDictionaryPath $dictPath `
         -RoutingMode "CloudWithLocalFallback" `
         -CloudSpendSyncMode "BigQueryExport" `
         -GcpOAuthTokenUrl "$baseUrl/oauth2/token" `
@@ -460,6 +464,7 @@ try {
 
     $peopleStats = & $taggerScript `
         -Path $peopleDir `
+        -TagsDictionaryPath (Join-Path $peopleDir ".smartmediasorter_tags.json") `
         -RoutingMode "LocalFirst" `
         -LocalProvider "LlamaCpp" `
         -LocalGpuEndpoint "$baseUrl/gpu-people-test" `
@@ -554,9 +559,11 @@ try {
     [System.IO.File]::WriteAllBytes($fBad, $mp4Bytes)
 
     # 7A: -FileTypeFilter LocalLlmSafe skips .heic/.webp/.mp4 at scan time and skips disguised video via magic bytes
+    $filterDict = Join-Path -Path $filterDir -ChildPath ".smartmediasorter_tags.json"
     $gpuBefore7 = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
     $filterStatsA = & $taggerScript `
         -Path $filterDir `
+        -TagsDictionaryPath $filterDict `
         -RoutingMode "LocalOnly" `
         -LocalProvider "LlamaCpp" `
         -LocalGpuEndpoint "$baseUrl/gpu" `
@@ -576,6 +583,7 @@ try {
     # 7B: -IncludeExtensions with unsupported .mp4 ignores .mp4 and includes only .png
     $filterStatsB = & $taggerScript `
         -Path $filterDir `
+        -TagsDictionaryPath $filterDict `
         -RoutingMode "LocalOnly" `
         -LocalProvider "LlamaCpp" `
         -LocalGpuEndpoint "$baseUrl/gpu" `
@@ -590,6 +598,7 @@ try {
     $gpuBefore7C = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
     $filterStatsC = & $taggerScript `
         -Path $filterDir `
+        -TagsDictionaryPath $filterDict `
         -RoutingMode "LocalOnly" `
         -LocalProvider "LlamaCpp" `
         -LocalGpuEndpoint "$baseUrl/gpu" `
@@ -603,6 +612,45 @@ try {
     Assert-True ($filterStatsC.TotalFilesScanned -eq 3) "AllPhotos minus .webp/.png scanned photo1.jpg, photo3.heic, disguised_video.jpg"
     Assert-True ($filterStatsC.TaggedViaLocalGpu -eq 1 -and ($gpuAfter7C - $gpuBefore7C) -eq 1) "Only valid JPEG reached local LLM; HEIC and disguised video were blocked pre-flight"
     Assert-True ($filterStatsC.SkippedUnsupportedFormat -eq 2 -and $filterStatsC.Errors -eq 0) "HEIC and disguised video counted as SkippedUnsupportedFormat (2) with 0 errors"
+
+    # --- TEST 8: Central Tags Dictionary Path Resolution (CLI, EnvVar, CentralDefault, LocalFallback) ---
+    Write-Host "`nRunning Test 8: Central Tags Dictionary Path Resolution..." -ForegroundColor Cyan
+    . (Join-Path -Path $projectRoot -ChildPath "SmartMediaCommon.ps1")
+    . (Join-Path -Path $projectRoot -ChildPath "lib/TagVocabulary.ps1")
+
+    $centralDir  = Join-Path -Path $testRoot -ChildPath "CentralRoot"
+    $fallbackDir = Join-Path -Path $testRoot -ChildPath "SubAlbum"
+    New-Item -Path $centralDir, $fallbackDir -ItemType Directory -Force | Out-Null
+
+    $prevTagsEnv = $env:SMARTMEDIA_TAGS_DICTIONARY_PATH
+    try {
+        $env:SMARTMEDIA_TAGS_DICTIONARY_PATH = ""
+        $rCentral = Resolve-DefaultTagsDictionaryPath -FallbackDirectory $fallbackDir -DefaultWindowsRoot $centralDir -DefaultLinuxRoot $centralDir
+        Assert-True ($rCentral.Source -eq "CentralDefault" -and $rCentral.Path -eq (Get-NormalizedPath -Path (Join-Path $centralDir ".smartmediasorter_tags.json"))) "Resolved central root directory to .smartmediasorter_tags.json (CentralDefault)"
+
+        $missingRoot = Join-Path -Path $testRoot -ChildPath "DoesNotExistRoot"
+        $rFallback = Resolve-DefaultTagsDictionaryPath -FallbackDirectory $fallbackDir -DefaultWindowsRoot $missingRoot -DefaultLinuxRoot $missingRoot
+        Assert-True ($rFallback.Source -eq "LocalFallback" -and $rFallback.Path -eq (Get-NormalizedPath -Path (Join-Path $fallbackDir ".smartmediasorter_tags.json"))) "Fell back to local directory when central root is unavailable"
+
+        $rCliDir = Resolve-DefaultTagsDictionaryPath -ConfiguredPath $centralDir -FallbackDirectory $fallbackDir
+        Assert-True ($rCliDir.Source -eq "CliParam" -and $rCliDir.Path -eq (Get-NormalizedPath -Path (Join-Path $centralDir ".smartmediasorter_tags.json"))) "Directory passed via -TagsDictionaryPath auto-appends .smartmediasorter_tags.json"
+
+        $env:SMARTMEDIA_TAGS_DICTIONARY_PATH = $centralDir
+        $envStats = & $taggerScript `
+            -Path $filterDir `
+            -RoutingMode "LocalOnly" `
+            -LocalProvider "LlamaCpp" `
+            -LocalGpuEndpoint "$baseUrl/gpu" `
+            -IncludeExtensions @(".png") `
+            -NoDatabase `
+            -LogPath $logFile `
+            -WhatIf `
+            -PassThru
+        Assert-True ($envStats.TagsDictionaryPath -eq (Get-NormalizedPath -Path (Join-Path $centralDir ".smartmediasorter_tags.json"))) "Tag-MediaPhotos.ps1 honored SMARTMEDIA_TAGS_DICTIONARY_PATH env var"
+    }
+    finally {
+        $env:SMARTMEDIA_TAGS_DICTIONARY_PATH = $prevTagsEnv
+    }
 
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
