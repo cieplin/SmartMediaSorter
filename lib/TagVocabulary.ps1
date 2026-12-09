@@ -2,12 +2,14 @@
 # Tag normalization, Polish/multilingual morphology, immutable People-tag protection,
 # .smartmediasorter_tags.json persistence, ExifTool batch tag I/O, and JPG+RAW PhotoUnit pairing.
 
-$script:RasterExtensions       = @(".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif")
-$script:LocalLlmSafeRasterExts = @(".jpg", ".jpeg", ".png")
-$script:RawExtensions          = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
-$script:AllSupportedExts       = $script:RasterExtensions + $script:RawExtensions
-$script:LocalLlmSafeExts       = $script:LocalLlmSafeRasterExts + $script:RawExtensions
-$script:PeopleRootTagNames     = @("people", "osoby", "faces", "twarze", "person", "osoba")
+$script:TagVocabularyModulePath    = $PSCommandPath
+$script:SmartMediaCommonModulePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath "SmartMediaCommon.ps1"
+$script:RasterExtensions           = @(".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".heif")
+$script:LocalLlmSafeRasterExts     = @(".jpg", ".jpeg", ".png")
+$script:RawExtensions              = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
+$script:AllSupportedExts           = $script:RasterExtensions + $script:RawExtensions
+$script:LocalLlmSafeExts           = $script:LocalLlmSafeRasterExts + $script:RawExtensions
+$script:PeopleRootTagNames         = @("people", "osoby", "faces", "twarze", "person", "osoba")
 
 function Remove-Diacritics {
     param([AllowEmptyString()][string]$Text)
@@ -301,10 +303,9 @@ function Update-TagDictionaryCounts {
     }
 }
 
-function Get-BatchExistingPhotoTags {
-    param([Parameter(Mandatory = $true)][string]$ExifToolBinary, [Parameter(Mandatory = $true)][string[]]$TargetPaths)
-    $tagMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
-    if ($null -eq $TargetPaths -or $TargetPaths.Count -eq 0) { return $tagMap }
+function ConvertFrom-ExifToolTagJsonItem {
+    param([Parameter(Mandatory = $true)][object]$Item)
+    if ($null -eq $Item -or $null -eq $Item.PSObject.Properties["SourceFile"]) { return $null }
 
     $extractList = {
         param([object]$val, [bool]$splitSemicolons)
@@ -322,82 +323,321 @@ function Get-BatchExistingPhotoTags {
         return $out
     }
 
-    for ($offset = 0; $offset -lt $TargetPaths.Count; $offset += 400) {
-        $end     = [Math]::Min($TargetPaths.Count - 1, $offset + 399)
-        $argFile = [System.IO.Path]::GetTempFileName()
-        try {
-            $argLines = @(
-                "-q", "-q", "-j", "-charset", "filename=UTF8", "-charset", "iptc=UTF8",
-                "-XMP-dc:Subject", "-IPTC:Keywords", "-EXIF:XPKeywords",
-                "-XMP-lr:HierarchicalSubject", "-XMP-digiKam:TagsList",
-                "-XMP-mwg-rs:RegionName", "-XMP-iptcExt:PersonInImage"
-            ) + @($TargetPaths[$offset..$end])
-            [System.IO.File]::WriteAllLines($argFile, [string[]]$argLines, [System.Text.UTF8Encoding]::new($false))
+    $norm          = Get-NormalizedPath -Path ([string]$Item.SourceFile)
+    $detectedPpl   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $protHierList  = [System.Collections.Generic.List[string]]::new()
+    $seenHier      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $protFlatList  = [System.Collections.Generic.List[string]]::new()
+    $seenProtFlat  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $normalList    = [System.Collections.Generic.List[string]]::new()
+    $seenNormal    = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $recordPerson  = { param([string]$n) [void]$detectedPpl.Add($n); [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $n.ToLowerInvariant())) }
 
-            $prevEnc = [Console]::OutputEncoding; $prevEap = $ErrorActionPreference; $rawOut = $null
-            try {
-                $ErrorActionPreference = "Continue"; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-                $rawOut = & $ExifToolBinary -@ $argFile 2>$null
-            } finally { [Console]::OutputEncoding = $prevEnc; $ErrorActionPreference = $prevEap }
-
-            if ($null -eq $rawOut) { continue }
-            $jsonText = ($rawOut -join [Environment]::NewLine).Trim()
-            if ([string]::IsNullOrWhiteSpace($jsonText) -or -not $jsonText.StartsWith("[")) { continue }
-
-            foreach ($item in (ConvertFrom-Json -InputObject $jsonText)) {
-                if ($null -eq $item -or $null -eq $item.PSObject.Properties["SourceFile"]) { continue }
-                $norm          = Get-NormalizedPath -Path ([string]$item.SourceFile)
-                $detectedPpl   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                $protHierList  = [System.Collections.Generic.List[string]]::new()
-                $seenHier      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                $protFlatList  = [System.Collections.Generic.List[string]]::new()
-                $seenProtFlat  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                $normalList    = [System.Collections.Generic.List[string]]::new()
-                $seenNormal    = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                $recordPerson  = { param([string]$n) [void]$detectedPpl.Add($n); [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $n.ToLowerInvariant())) }
-
-                foreach ($personProp in @("RegionName", "PersonInImage")) {
-                    if ($null -ne $item.PSObject.Properties[$personProp]) {
-                        foreach ($pv in (& $extractList $item.$personProp $false)) { & $recordPerson $pv }
-                    }
+    foreach ($personProp in @("RegionName", "PersonInImage")) {
+        if ($null -ne $Item.PSObject.Properties[$personProp]) {
+            foreach ($pv in (& $extractList $Item.$personProp $false)) { & $recordPerson $pv }
+        }
+    }
+    foreach ($hierProp in @("HierarchicalSubject", "TagsList")) {
+        if ($null -ne $Item.PSObject.Properties[$hierProp]) {
+            foreach ($hv in (& $extractList $Item.$hierProp $false)) {
+                if ((Test-IsHierarchicalPeopleTag -Tag $hv) -or (Test-IsPeopleRootTag -Tag $hv)) {
+                    if ($seenHier.Add($hv)) { $protHierList.Add($hv) }
+                    foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $hv)) { & $recordPerson $pn }
                 }
-                foreach ($hierProp in @("HierarchicalSubject", "TagsList")) {
-                    if ($null -ne $item.PSObject.Properties[$hierProp]) {
-                        foreach ($hv in (& $extractList $item.$hierProp $false)) {
-                            if ((Test-IsHierarchicalPeopleTag -Tag $hv) -or (Test-IsPeopleRootTag -Tag $hv)) {
-                                if ($seenHier.Add($hv)) { $protHierList.Add($hv) }
-                                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $hv)) { & $recordPerson $pn }
+            }
+        }
+    }
+    foreach ($propName in @("Subject", "Keywords", "XPKeywords")) {
+        if ($null -eq $Item.PSObject.Properties[$propName]) { continue }
+        foreach ($rawPiece in (& $extractList $Item.$propName ($propName -eq "XPKeywords"))) {
+            if (Test-IsHierarchicalPeopleTag -Tag $rawPiece) {
+                if ($seenHier.Add($rawPiece)) { $protHierList.Add($rawPiece) }
+                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $rawPiece)) { & $recordPerson $pn }
+                continue
+            }
+            $fold = Get-TagFoldKey -CleanTag $rawPiece.ToLowerInvariant()
+            if ((Test-IsPeopleRootTag -Tag $rawPiece) -or $detectedPpl.Contains($rawPiece) -or $detectedPpl.Contains($fold)) {
+                if ($seenProtFlat.Add($rawPiece)) { $protFlatList.Add($rawPiece) }
+                continue
+            }
+            $clean = Format-CleanTag -RawTag $rawPiece
+            if ($clean -and $seenNormal.Add($clean)) { $normalList.Add($clean) }
+        }
+    }
+    return [PSCustomObject]@{
+        SourceFile = $norm
+        Entry      = [PSCustomObject]@{
+            NormalTags                = @($normalList.ToArray())
+            ProtectedFlatTags         = @($protFlatList.ToArray())
+            ProtectedHierarchicalTags = @($protHierList.ToArray())
+            DetectedPeopleNames       = @($detectedPpl | Sort-Object)
+        }
+    }
+}
+
+function Get-BatchExistingPhotoTags {
+    param(
+        [Parameter(Mandatory = $true)][string]$ExifToolBinary,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$TargetPaths,
+        [Parameter()][ValidateRange(1, 64)][int]$ThrottleLimit = 8,
+        [Parameter()][ValidateRange(10, 1000)][int]$BatchSize = 100,
+        [Parameter()][bool]$FastRead = $true,
+        [Parameter()][ValidateRange(15, 600)][int]$BatchTimeoutSeconds = 120,
+        [Parameter()][bool]$ShowProgress = $false,
+        [Parameter()][string]$ProgressActivity = "Reading photo/XMP tags via ExifTool",
+        [Parameter()][string]$LogFile = "",
+        [Parameter()][ValidateRange(1, 120)][int]$HeartbeatSeconds = 5
+    )
+
+    $tagMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -eq $TargetPaths -or $TargetPaths.Count -eq 0) { return $tagMap }
+
+    $totalFiles = $TargetPaths.Count
+    $batches    = [System.Collections.Generic.List[object]]::new()
+    for ($offset = 0; $offset -lt $totalFiles; $offset += $BatchSize) {
+        $end = [Math]::Min($totalFiles - 1, $offset + $BatchSize - 1)
+        $batches.Add([string[]]@($TargetPaths[$offset..$end]))
+    }
+
+    $baseReadArgs = [System.Collections.Generic.List[string]]::new()
+    $baseReadArgs.Add("-q"); $baseReadArgs.Add("-q"); $baseReadArgs.Add("-j")
+    if ($FastRead) { $baseReadArgs.Add("-fast2") }
+    foreach ($a in @(
+        "-charset", "filename=UTF8", "-charset", "iptc=UTF8",
+        "-XMP-dc:Subject", "-IPTC:Keywords", "-EXIF:XPKeywords",
+        "-XMP-lr:HierarchicalSubject", "-XMP-digiKam:TagsList",
+        "-XMP-mwg-rs:RegionName", "-XMP-iptcExt:PersonInImage"
+    )) { $baseReadArgs.Add($a) }
+    [string[]]$baseArgsArr = $baseReadArgs.ToArray()
+
+    $totalBatches     = $batches.Count
+    $effectiveWorkers = [Math]::Max(1, [Math]::Min($ThrottleLimit, $totalBatches))
+    $sw      = [System.Diagnostics.Stopwatch]::StartNew()
+    $hbState = @{ LastSec = -1.0 }
+
+    $emitProgress = {
+        param([int]$filesDone, [int]$batchesDone, [int]$filesWithTags, [int]$errCount, [int]$activeWorkers, [bool]$forceHeartbeat)
+        $elapsed = [Math]::Max(0.001, $sw.Elapsed.TotalSeconds)
+        $rate    = [Math]::Round($filesDone / $elapsed, 1)
+        $pct     = [Math]::Min(100, [int][Math]::Floor(($filesDone * 100.0) / [Math]::Max(1, $totalFiles)))
+        $etaText = if ($filesDone -gt 0 -and $filesDone -lt $totalFiles) {
+            $remSec = [int][Math]::Ceiling(($totalFiles - $filesDone) / ($filesDone / $elapsed))
+            [TimeSpan]::FromSeconds($remSec).ToString("hh\:mm\:ss")
+        } elseif ($filesDone -ge $totalFiles) { "00:00:00" } else { "--:--:--" }
+
+        $statusLine = "{0}/{1} files ({2}%) | batch {3}/{4} | {5} files/s | ETA {6} | tagged: {7} | workers: {8}" -f `
+            $filesDone, $totalFiles, $pct, $batchesDone, $totalBatches, $rate, $etaText, $filesWithTags, $activeWorkers
+        if ($errCount -gt 0) { $statusLine += " | batch errors: $errCount" }
+
+        if ($ShowProgress) {
+            Write-Progress -Id 42 -Activity $ProgressActivity -Status $statusLine -PercentComplete $pct
+        }
+        if ($forceHeartbeat -or ($hbState["LastSec"] -lt 0.0) -or (($sw.Elapsed.TotalSeconds - $hbState["LastSec"]) -ge $HeartbeatSeconds)) {
+            $hbState["LastSec"] = $sw.Elapsed.TotalSeconds
+            if ($ShowProgress) {
+                Write-Host "  [ExifTool] $statusLine" -ForegroundColor DarkGray
+            }
+            if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
+                Write-SorterLog -Message "ExifTool tag scan progress: $statusLine" -Level "INFO" -LogFile $LogFile
+            }
+        }
+    }
+
+    if ($effectiveWorkers -eq 1) {
+        $session = $null
+        $filesDone = 0; $batchesDone = 0; $filesWithTags = 0; $errCount = 0
+        try {
+            $session = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBinary
+            foreach ($batchPathsObj in $batches) {
+                [string[]]$batchPaths = [string[]]$batchPathsObj
+                try {
+                    if ($null -eq $session -or $null -eq $session.Process -or $session.Process.HasExited) {
+                        Stop-ExifToolStayOpenSession -Session $session
+                        $session = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBinary
+                    }
+                    $cmdArgs = [string[]]($baseArgsArr + $batchPaths)
+                    $rawOut  = Invoke-ExifToolStayOpenCommand -Session $session -Arguments $cmdArgs -TimeoutSeconds $BatchTimeoutSeconds
+                    $jsonText = if ($null -ne $rawOut) { $rawOut.Trim() } else { "" }
+                    if (-not [string]::IsNullOrWhiteSpace($jsonText) -and $jsonText.StartsWith("[")) {
+                        foreach ($item in (ConvertFrom-Json -InputObject $jsonText)) {
+                            $parsed = ConvertFrom-ExifToolTagJsonItem -Item $item
+                            if ($null -ne $parsed) {
+                                $tagMap[$parsed.SourceFile] = $parsed.Entry
+                                if ($parsed.Entry.NormalTags.Count -gt 0 -or $parsed.Entry.ProtectedFlatTags.Count -gt 0 -or $parsed.Entry.ProtectedHierarchicalTags.Count -gt 0 -or $parsed.Entry.DetectedPeopleNames.Count -gt 0) {
+                                    $filesWithTags++
+                                }
                             }
                         }
                     }
                 }
-                foreach ($propName in @("Subject", "Keywords", "XPKeywords")) {
-                    if ($null -eq $item.PSObject.Properties[$propName]) { continue }
-                    foreach ($rawPiece in (& $extractList $item.$propName ($propName -eq "XPKeywords"))) {
-                        if (Test-IsHierarchicalPeopleTag -Tag $rawPiece) {
-                            if ($seenHier.Add($rawPiece)) { $protHierList.Add($rawPiece) }
-                            foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $rawPiece)) { & $recordPerson $pn }
-                            continue
+                catch {
+                    $errCount++
+                    if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
+                        Write-SorterLog -Message "ExifTool batch error ($($batchPaths.Count) files): $($_.Exception.Message)" -Level "WARN" -LogFile $LogFile
+                    }
+                    Stop-ExifToolStayOpenSession -Session $session
+                    $session = $null
+                }
+                $filesDone += $batchPaths.Count
+                $batchesDone++
+                & $emitProgress $filesDone $batchesDone $filesWithTags $errCount 1 ($batchesDone -eq $totalBatches)
+            }
+        }
+        finally {
+            Stop-ExifToolStayOpenSession -Session $session
+            if ($ShowProgress) { Write-Progress -Id 42 -Activity $ProgressActivity -Completed }
+        }
+        return $tagMap
+    }
+
+    # Multi-threaded persistent ExifTool worker pool
+    $workQueue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    foreach ($b in $batches) { $workQueue.Enqueue($b) }
+
+    $sharedProgress = [hashtable]::Synchronized(@{ FilesDone = 0; BatchesDone = 0; FilesWithTags = 0; Errors = 0 })
+    $warnQueue      = [System.Collections.Concurrent.ConcurrentQueue[string]]::new()
+
+    $workerScript = {
+        param(
+            [string]$commonModPath,
+            [string]$vocabModPath,
+            [string]$exifBin,
+            [string[]]$baseArgs,
+            [int]$timeoutSec,
+            [System.Collections.Concurrent.ConcurrentQueue[object]]$queue,
+            [hashtable]$progressSync,
+            [System.Collections.Concurrent.ConcurrentQueue[string]]$warnings
+        )
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = "Stop"
+        . $commonModPath
+        . $vocabModPath
+
+        $localMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $session  = $null
+        try {
+            $session = Start-ExifToolStayOpenSession -ExifToolBinary $exifBin
+            [object]$batchObj = $null
+            while ($queue.TryDequeue([ref]$batchObj)) {
+                [string[]]$batchPaths = [string[]]$batchObj
+                $batchTagged = 0
+                $batchFailed = $false
+                try {
+                    if ($null -eq $session -or $null -eq $session.Process -or $session.Process.HasExited) {
+                        Stop-ExifToolStayOpenSession -Session $session
+                        $session = Start-ExifToolStayOpenSession -ExifToolBinary $exifBin
+                    }
+                    $cmdArgs  = [string[]]($baseArgs + $batchPaths)
+                    $rawOut   = Invoke-ExifToolStayOpenCommand -Session $session -Arguments $cmdArgs -TimeoutSeconds $timeoutSec
+                    $jsonText = if ($null -ne $rawOut) { $rawOut.Trim() } else { "" }
+                    if (-not [string]::IsNullOrWhiteSpace($jsonText) -and $jsonText.StartsWith("[")) {
+                        foreach ($item in (ConvertFrom-Json -InputObject $jsonText)) {
+                            $parsed = ConvertFrom-ExifToolTagJsonItem -Item $item
+                            if ($null -ne $parsed) {
+                                $localMap[$parsed.SourceFile] = $parsed.Entry
+                                if ($parsed.Entry.NormalTags.Count -gt 0 -or $parsed.Entry.ProtectedFlatTags.Count -gt 0 -or $parsed.Entry.ProtectedHierarchicalTags.Count -gt 0 -or $parsed.Entry.DetectedPeopleNames.Count -gt 0) {
+                                    $batchTagged++
+                                }
+                            }
                         }
-                        $fold = Get-TagFoldKey -CleanTag $rawPiece.ToLowerInvariant()
-                        if ((Test-IsPeopleRootTag -Tag $rawPiece) -or $detectedPpl.Contains($rawPiece) -or $detectedPpl.Contains($fold)) {
-                            if ($seenProtFlat.Add($rawPiece)) { $protFlatList.Add($rawPiece) }
-                            continue
-                        }
-                        $clean = Format-CleanTag -RawTag $rawPiece
-                        if ($clean -and $seenNormal.Add($clean)) { $normalList.Add($clean) }
                     }
                 }
-                $tagMap[$norm] = [PSCustomObject]@{
-                    NormalTags = @($normalList.ToArray()); ProtectedFlatTags = @($protFlatList.ToArray())
-                    ProtectedHierarchicalTags = @($protHierList.ToArray()); DetectedPeopleNames = @($detectedPpl | Sort-Object)
+                catch {
+                    $batchFailed = $true
+                    $warnings.Enqueue("ExifTool worker batch error ($($batchPaths.Count) files): $($_.Exception.Message)")
+                    Stop-ExifToolStayOpenSession -Session $session
+                    $session = $null
+                }
+
+                [System.Threading.Monitor]::Enter($progressSync.SyncRoot)
+                try {
+                    $progressSync["FilesDone"]     = [int]$progressSync["FilesDone"] + $batchPaths.Count
+                    $progressSync["BatchesDone"]   = [int]$progressSync["BatchesDone"] + 1
+                    $progressSync["FilesWithTags"] = [int]$progressSync["FilesWithTags"] + $batchTagged
+                    if ($batchFailed) { $progressSync["Errors"] = [int]$progressSync["Errors"] + 1 }
+                }
+                finally {
+                    [System.Threading.Monitor]::Exit($progressSync.SyncRoot)
                 }
             }
         }
         finally {
-            if (Test-Path -LiteralPath $argFile -PathType Leaf) { Remove-Item -LiteralPath $argFile -Force -WhatIf:$false -ErrorAction SilentlyContinue }
+            Stop-ExifToolStayOpenSession -Session $session
+        }
+        return $localMap
+    }
+
+    $pool = [runspacefactory]::CreateRunspacePool(1, $effectiveWorkers)
+    $pool.Open()
+    $jobs = [System.Collections.Generic.List[object]]::new()
+
+    try {
+        for ($w = 0; $w -lt $effectiveWorkers; $w++) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            [void]$ps.AddScript($workerScript).
+                AddArgument($script:SmartMediaCommonModulePath).
+                AddArgument($script:TagVocabularyModulePath).
+                AddArgument($ExifToolBinary).
+                AddArgument($baseArgsArr).
+                AddArgument($BatchTimeoutSeconds).
+                AddArgument($workQueue).
+                AddArgument($sharedProgress).
+                AddArgument($warnQueue)
+            $jobs.Add([PSCustomObject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Done = $false })
+        }
+
+        while ($true) {
+            $runningCount = 0
+            foreach ($j in $jobs) {
+                if (-not $j.Done) {
+                    if ($j.Handle.IsCompleted) {
+                        $j.Done = $true
+                        try {
+                            $resCol = $j.PowerShell.EndInvoke($j.Handle)
+                            if ($null -ne $resCol -and $resCol.Count -gt 0 -and $resCol[0] -is [System.Collections.IDictionary]) {
+                                foreach ($kv in $resCol[0].GetEnumerator()) { $tagMap[$kv.Key] = $kv.Value }
+                            }
+                        }
+                        catch {
+                            $warnQueue.Enqueue("ExifTool worker terminated with error: $($_.Exception.Message)")
+                        }
+                        finally {
+                            $j.PowerShell.Dispose()
+                        }
+                    }
+                    else {
+                        $runningCount++
+                    }
+                }
+            }
+
+            [string]$wMsg = $null
+            while ($warnQueue.TryDequeue([ref]$wMsg)) {
+                if (-not [string]::IsNullOrWhiteSpace($LogFile)) {
+                    Write-SorterLog -Message $wMsg -Level "WARN" -LogFile $LogFile
+                }
+            }
+
+            & $emitProgress ([int]$sharedProgress["FilesDone"]) ([int]$sharedProgress["BatchesDone"]) ([int]$sharedProgress["FilesWithTags"]) ([int]$sharedProgress["Errors"]) $runningCount ($runningCount -eq 0)
+
+            if ($runningCount -eq 0) { break }
+            Start-Sleep -Milliseconds 250
         }
     }
+    finally {
+        foreach ($j in $jobs) {
+            if (-not $j.Done) {
+                try { $j.PowerShell.Stop() } catch {}
+                try { $j.PowerShell.Dispose() } catch {}
+            }
+        }
+        try { $pool.Close() } catch {}
+        try { $pool.Dispose() } catch {}
+        if ($ShowProgress) { Write-Progress -Id 42 -Activity $ProgressActivity -Completed }
+    }
+
     return $tagMap
 }
 

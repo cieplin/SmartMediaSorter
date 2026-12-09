@@ -686,18 +686,25 @@ try {
         }
     } | ConvertTo-Json -Depth 5), [System.Text.Encoding]::UTF8)
 
-    # Also add a tagged photo in subB with a new tag ('plaża') and a duplicate ('las')
+    # Also add a tagged photo and a native RAW + .xmp sidecar in subB
     $mPhoto = Join-Path -Path $subB -ChildPath "beach.jpg"
+    $mRaw   = Join-Path -Path $subB -ChildPath "sunset.orf"
+    $mRawXmp = Join-Path -Path $subB -ChildPath "sunset.orf.xmp"
     New-MinimalJpegFile -FilePath $mPhoto
+    New-MockRawWithEmbeddedPreview -FilePath $mRaw
     & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="plaża" -XMP-dc:Subject="las" -XMP-lr:HierarchicalSubject="People|Marek" $mPhoto 2>$null | Out-Null
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="morze" -XMP-lr:HierarchicalSubject="People|Kasia" $mRawXmp 2>$null | Out-Null
+
+    $buildLog = Join-Path -Path $testRoot -ChildPath "build_central_test.log"
 
     # 9A: -WhatIf does not write central file or remove local dicts
-    $buildWhatIf = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -RemoveLocalDictionaries -LogPath $logFile -WhatIf -PassThru
+    $buildWhatIf = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -ThrottleLimit 4 -BatchSize 10 -RemoveLocalDictionaries -LogPath $buildLog -WhatIf -PassThru
     Assert-True ((-not $buildWhatIf.Written) -and (-not (Test-Path -LiteralPath $centralOut -PathType Leaf))) "Build-CentralTagsDictionary -WhatIf did not write output file"
     Assert-True ((Test-Path -LiteralPath $dictA -PathType Leaf) -and (Test-Path -LiteralPath $dictB -PathType Leaf)) "Build-CentralTagsDictionary -WhatIf kept local dictionaries untouched"
+    Assert-True ($buildWhatIf.RawFilesSkippedViaSidecar -eq 1) "SkipRawWithSidecar skipped binary .orf file that already has a .xmp sidecar"
 
-    # 9B: Live merge + cleanup
-    $buildLive = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -RemoveLocalDictionaries -LogPath $logFile -PassThru
+    # 9B: Live parallel merge + cleanup
+    $buildLive = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -ThrottleLimit 4 -BatchSize 10 -RemoveLocalDictionaries -LogPath $buildLog -PassThru
     Assert-True ($buildLive.Written -and (Test-Path -LiteralPath $centralOut -PathType Leaf)) "Build-CentralTagsDictionary created central dictionary file"
     Assert-True ($buildLive.LocalDictionariesFound -eq 2 -and $buildLive.LocalDictionariesRemoved -eq 2) "Merged and removed 2 local sub-folder dictionaries"
     Assert-True ((-not (Test-Path -LiteralPath $dictA -PathType Leaf)) -and (-not (Test-Path -LiteralPath $dictB -PathType Leaf))) "Local sub-folder dictionaries were removed after merge"
@@ -707,8 +714,11 @@ try {
     Assert-True ([int]$mergedJson.Tags."zachód słońca".Count -eq 7) "Summed counts for deduplicated 'zachód słońca' (3 + 4 = 7)"
     Assert-True ([int]$mergedJson.Tags.las.Count -eq 8) "Summed counts across dicts and photo metadata for 'las' (2 + 5 + 1 = 8)"
     Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["pies"] -and $null -eq $mergedJson.Tags.PSObject.Properties["piesek"]) "Resolved alias 'piesek' -> 'pies' during merge"
-    Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["plaża"]) "Harvested 'plaża' tag directly from photo XMP metadata"
-    Assert-True ($null -eq $mergedJson.Tags.PSObject.Properties["jan kowalski"] -and ($mergedJson.ProtectedPeopleTags -contains "jan kowalski") -and ($mergedJson.ProtectedPeopleTags -contains "marek")) "Excluded protected person names from Tags and preserved them in ProtectedPeopleTags"
+    Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["plaża"] -and $null -ne $mergedJson.Tags.PSObject.Properties["morze"]) "Harvested 'plaża' (JPG) and 'morze' (RAW .xmp sidecar) tags"
+    Assert-True ($null -eq $mergedJson.Tags.PSObject.Properties["jan kowalski"] -and ($mergedJson.ProtectedPeopleTags -contains "jan kowalski") -and ($mergedJson.ProtectedPeopleTags -contains "marek") -and ($mergedJson.ProtectedPeopleTags -contains "kasia")) "Excluded protected person names from Tags and preserved them in ProtectedPeopleTags"
+
+    $buildLogText = Get-Content -LiteralPath $buildLog -Raw -Encoding UTF8
+    Assert-True ($buildLogText.Contains("[1/4]") -and $buildLogText.Contains("[2/4]") -and $buildLogText.Contains("[3/4]") -and $buildLogText.Contains("[4/4]")) "Build-CentralTagsDictionary logged all 4 progress stages"
 
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
