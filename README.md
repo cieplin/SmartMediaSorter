@@ -20,10 +20,34 @@ pwsh -File .\Remove-DuplicateFolders.ps1 -WhatIf
 
 ## Architecture Overview
 
-- **`SmartMediaCommon.ps1`** – Shared module providing file `SHA-256` hashing (`Get-CachedFileHash`), directory state hashing (`Get-DirectoryStateHash`), base name normalization (`Get-NormalizedBaseName`), logging (`Write-SorterLog`), and JSON database persistence (`.smartmediasorter_db.json`).
+- **`Start-SmartMediaUI.ps1`** – Bilingual (**PL / EN**) interactive Text User Interface (**TUI**) built in pure PowerShell 7 (zero external PSGallery dependencies), unifying all 5 tools with an interactive folder navigator, live CLI command preview, and a global `-WhatIf` safety toggle.
+- **`SmartMediaCommon.ps1` + `lib/*.ps1` modules** – Backwards-compatible facade loading focused domain modules from `lib/`:
+  - `lib/MediaCore.ps1` (path validation, Recycle Bin / Trash guards, safe iterative directory scanner, logging),
+  - `lib/MediaDatabase.ps1` (`.smartmediasorter_db.json` persistence, file & directory hash caching),
+  - `lib/MediaImaging.ps1` + `lib/MediaRawPreview.ps1` (TIFF/JPEG parsing, `PayloadSha256`, 64-bit perceptual `dHash`, RAW embedded JPEG extraction and resized previews),
+  - `lib/MediaExif.ps1` (EXIF date extraction, persistent `ExifTool -stay_open True` sessions, XMP/IPTC/DNG tag writers),
+  - `lib/DuplicateEngine.ps1` (shared duplicate pre-scan & `_Duplicates` subtree measurement engine),
+  - `lib/TagVocabulary.ps1` & `lib/AiVisionAndBilling.ps1` (`.smartmediasorter_tags.json` vocabulary, immutable `People|...` protection, GCP Pub/Sub + BigQuery 65% budget cap sync, and Gemini -> PC GPU -> NAS routing),
+  - `lib/TuiTranslations.ps1`, `lib/TuiEngine.ps1` & `lib/TuiDirectoryPicker.ps1` (bilingual PL/EN dictionary, console/piped input engine, CLI command preview, and `.smartmediasorter_ui.json` persistence).
 - **`SmartMediaSorter.ps1`** – Primary script for sorting and moving (or copying) photos from a source directory (`X:\Photos`) into a structured destination hierarchy (`X:\Pictures\YYYY\YYYY-MM\YYYY-MM-DD_HHMMSS_XXX.<ext>`).
-- **`Find-MediaDuplicates.ps1`** – Script for duplicate detection (first by normalized base name and identical extension, then by byte length and `SHA-256` checksum) and moving confirmed duplicates into a local `_Duplicates` subfolder in the same directory.
-- **`Remove-DuplicateFolders.ps1`** – Script for recursively removing `_Duplicates` folders to the Windows Recycle Bin (local drives) or to a dated `_DuplicatesTrash` directory (network/removable drives).
+- **`Find-MediaDuplicates.ps1`** – Multi-stage duplicate detection (normalized base name, `PayloadSha256`, `PerceptualHash`, byte length + `SHA-256`, and reference database check) moving confirmed duplicates into a local `_Duplicates` subfolder.
+- **`Remove-DuplicateFolders.ps1`** – Recursively removes `_Duplicates` folders to the Windows Recycle Bin (local drives) or to a dated `_DuplicatesTrash` directory (network/removable drives).
+- **`Tag-MediaPhotos.ps1`** – AI photo auto-tagging (`JPG + RAW` pairing, tag vocabulary reuse, hybrid Cloud -> Local GPU -> NAS routing).
+- **`Sync-MediaXmpSidecars.ps1`** – Two-way synchronization between `<BaseName>.xmp` and `<FullName>.xmp` sidecars plus `.dng` metadata embedding.
+
+### Interactive Text User Interface (`Start-SmartMediaUI.ps1`)
+```powershell
+# Launch the interactive TUI (defaults to Polish UI and safe -WhatIf preview enabled)
+pwsh -File .\Start-SmartMediaUI.ps1
+
+# Launch directly in English with explicit Source and Target directories
+pwsh -File .\Start-SmartMediaUI.ps1 -Language en -SourcePath "X:\Photos" -DestinationPath "X:\Pictures"
+```
+Key TUI capabilities:
+- **Instant `[L]` PL / EN language toggle** on any screen without restarting.
+- **Global `[W]` `-WhatIf` safety switch** (enabled by default on first launch) — run a safe `-WhatIf` preview with `[R]`, inspect results, press `[W]` to switch to `LIVE`, and press `[R]` to execute.
+- **Interactive Folder Navigator** (`↑`/`↓`, `Enter`, `[S]` select current folder, `[D]` switch drive/mount root, `[E]` paste/type path with directory creation prompt), automatically hiding Recycle Bin, `#recycle`, `_DuplicatesTrash`, and `.dot` directories.
+- **Live PowerShell CLI Command Preview** at the bottom of every tool configuration screen and automatic `.smartmediasorter_ui.json` persistence (seamlessly falling back to `/tmp` inside `read_only: true` Docker containers on NAS Ugreen DXP 4800 Plus).
 
 ### Automatic Recycle Bin, Trash & Dot-Directory Exclusion
 All scripts (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`) leverage `SmartMediaCommon.ps1` to automatically ignore:

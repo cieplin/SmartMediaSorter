@@ -1,8 +1,11 @@
 # Pliki logów i tymczasowe
 *.log
 
-# Bazy danych i sesje testowe
+# Bazy danych, konfiguracja TUI i sesje testowe
 .smartmediasorter_db.json
+.smartmediasorter_ui.json
+.smartmediasorter_tags.json
+.smartmediasorter_budget.json
 
 # Ignoruj wszystkie pliki .md z wyjątkiem dokumentacji i specyfikacji projektu
 *.md

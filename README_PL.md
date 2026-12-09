@@ -15,10 +15,34 @@ Skrypty uruchamiaj w `pwsh`, np. `pwsh -File .\Remove-DuplicateFolders.ps1 -What
 
 ## Architektura projektu
 
-- **`SmartMediaCommon.ps1`** – współdzielony moduł zawierający funkcje obliczania skrótów `SHA-256` plików (`Get-CachedFileHash`) i stanu katalogów (`Get-DirectoryStateHash`), normalizacji nazw plików (`Get-NormalizedBaseName`), logowania (`Write-SorterLog`) oraz odczytu/zapisu bazy danych JSON (`.smartmediasorter_db.json`).
+- **`Start-SmartMediaUI.ps1`** – interaktywny, dwujęzyczny (**PL / EN**) tekstowy interfejs użytkownika (**TUI**) w czystym PowerShellu 7 (zero zewnętrznych zależności z PSGallery), łączący wszystkie 5 narzędzi w jednym menu z nawigatorem katalogów, podglądem komendy CLI i bezpiecznym przełącznikiem `-WhatIf`.
+- **`SmartMediaCommon.ps1` + moduły `lib/*.ps1`** – lekka fasada wstecznie kompatybilna ładująca wyspecjalizowane moduły z katalogu `lib/`:
+  - `lib/MediaCore.ps1` (walidacja ścieżek, ochrona Kosza, bezpieczny skaner drzewa katalogów, logowanie),
+  - `lib/MediaDatabase.ps1` (baza `.smartmediasorter_db.json`, cache hashy plików i katalogów),
+  - `lib/MediaImaging.ps1` (parsowanie TIFF/JPEG, `PayloadSha256`, percepcyjny `dHash` 64-bit, ekstrakcja podglądów RAW),
+  - `lib/MediaExif.ps1` (odczyt dat EXIF, trwałe sesje `ExifTool -stay_open True`, odczyt/zapis tagów XMP/IPTC/DNG),
+  - `lib/DuplicateEngine.ps1` (wspólny silnik wykrywania duplikatów i zliczania folderów `_Duplicates`),
+  - `lib/TagVocabulary.ps1` i `lib/AiVisionAndBilling.ps1` (słownik `.smartmediasorter_tags.json`, ochrona tagów osób `People|...`, biling GCP Pub/Sub + BigQuery z limitem 65% oraz routing Gemini -> GPU -> NAS),
+  - `lib/TuiTranslations.ps1` i `lib/TuiEngine.ps1` (słownik PL/EN, silnik nawigacji, podgląd CLI i zapis `.smartmediasorter_ui.json`).
 - **`SmartMediaSorter.ps1`** – główny skrypt sortujący i przenoszący (lub kopiujący) zdjęcia z katalogu źródłowego (`X:\Photos`) do struktury docelowej (`X:\Pictures\YYYY\YYYY-MM\YYYY-MM-DD_HHMMSS_XXX.<ext>`).
-- **`Find-MediaDuplicates.ps1`** – skrypt do wykrywania duplikatów (najpierw po znormalizowanej nazwie pliku i tym samym rozszerzeniu, a następnie po rozmiarze i sumie kontrolnej `SHA-256`) oraz przenoszenia wykrytych duplikatów do lokalnego podfolderu `_Duplicates` w tym samym katalogu.
+- **`Find-MediaDuplicates.ps1`** – skrypt do wieloetapowego wykrywania duplikatów (znormalizowana nazwa, `PayloadSha256`, `PerceptualHash`, rozmiar + `SHA-256` oraz baza referencyjna) i przenoszenia ich do lokalnego podfolderu `_Duplicates`.
 - **`Remove-DuplicateFolders.ps1`** – skrypt rekurencyjnie usuwający foldery `_Duplicates` do Kosza Windows (dyski lokalne) lub do datowanego katalogu `_DuplicatesTrash` (dyski sieciowe/wymienne).
+- **`Tag-MediaPhotos.ps1`** – automatyczne tagowanie zdjęć AI (pary `JPG + RAW`, słownik tagów, hybrydowy routing Chmura -> PC GPU -> NAS).
+- **`Sync-MediaXmpSidecars.ps1`** – dwukierunkowa synchronizacja sidecarów `<BaseName>.xmp` <-> `<FullName>.xmp` oraz osadzanie tagów w `.dng`.
+
+### Interaktywny interfejs tekstowy (`Start-SmartMediaUI.ps1`)
+```powershell
+# Uruchomienie interaktywnego panelu TUI (domyślnie po polsku i z włączonym bezpiecznym trybem -WhatIf)
+pwsh -File .\Start-SmartMediaUI.ps1
+
+# Uruchomienie od razu w języku angielskim z podanymi katalogami
+pwsh -File .\Start-SmartMediaUI.ps1 -Language en -SourcePath "X:\Photos" -DestinationPath "X:\Pictures"
+```
+Najważniejsze funkcje TUI:
+- **Natychmiastowe przełączanie języka `[L]` (`PL` <-> `EN`)** na każdym ekranie bez restartu skryptu.
+- **Globalny bezpiecznik `-WhatIf` `[W]`** (domyślnie **WŁĄCZONY** przy pierwszym uruchomieniu) — pozwala najpierw obejrzeć symulację `[R]`, a następnie jednym klawiszem `[W]` przełączyć na tryb `NA ŻYWO` i powtórzyć wykonanie `[R]`.
+- **Nawigator dysków i katalogów** (`↑`/`↓`, `Enter`, `[S]` wybór bieżącego folderu, `[D]` zmiana dysku/woluminu, `[E]` ręczne wpisanie ścieżki z opcją utworzenia katalogu), automatycznie ukrywający Kosz, `#recycle`, `_DuplicatesTrash` i foldery `.ukryte`.
+- **Podgląd komendy PowerShell CLI** na dole każdego ekranu narzędzia oraz trwały zapis ostatnich ustawień w `.smartmediasorter_ui.json` (z automatycznym fallbackiem do `/tmp` w kontenerach Docker `read_only: true` na NAS Ugreen DXP 4800 Plus).
 
 ### Automatyczne ignorowanie Kosza, folderów systemowych i katalogów zaczynających się od kropki
 Wszystkie skrypty (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`) w oparciu o wspólny moduł `SmartMediaCommon.ps1` automatycznie ignorują:
