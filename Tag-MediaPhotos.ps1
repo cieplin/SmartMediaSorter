@@ -159,7 +159,7 @@ param(
     [string]$RawWriteMode = "SidecarXmp",
 
     [Parameter()]
-    [ValidateSet("Auto", "FullName", "BaseName")]
+    [ValidateSet("Auto", "FullName", "BaseName", "Both")]
     [string]$RawSidecarNaming = "Auto",
 
     [Parameter()]
@@ -1658,48 +1658,39 @@ function Stop-ExifToolStayOpenSession {
     }
 }
 
-function Resolve-RawSidecarXmpPath {
+function Resolve-RawSidecarXmpPaths {
     <#
     .SYNOPSIS
-        Resolves the sidecar XMP path for a RAW file, supporting both "<FullName>.xmp"
-        (e.g. "2026-11-01_125805_000.orf.xmp", used by digiKam/darktable/Immich) and
-        "<BaseName>.xmp" (e.g. "2026-11-01_125805_000.xmp", used by Lightroom/ON1).
-        Always reuses an existing sidecar if present.
+        Resolves the sidecar XMP path(s) for a native RAW file (.orf, .arw, .cr2, .cr3, .nef, etc.).
+        - BaseName: "<BaseName>.xmp" (required by ON1 Photo RAW & Lightroom)
+        - FullName: "<FullName>.xmp" (e.g. "photo.orf.xmp", used by digiKam/darktable/Immich)
+        - Both:     writes both "<BaseName>.xmp" and "<FullName>.xmp"
+        - Auto (default): always writes "<BaseName>.xmp" (for ON1/Lightroom compatibility), AND
+                          also updates "<FullName>.xmp" if it already exists on disk so neither app drifts.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$RawFilePath,
         [Parameter()][string]$NamingMode = "Auto"
     )
 
-    $dir      = Split-Path -Path $RawFilePath -Parent
-    $stem     = [System.IO.Path]::GetFileNameWithoutExtension($RawFilePath)
-    $fullXmp  = $RawFilePath + ".xmp"
-    $stemXmp  = Join-Path -Path $dir -ChildPath ($stem + ".xmp")
+    $dir     = Split-Path -Path $RawFilePath -Parent
+    $stem    = [System.IO.Path]::GetFileNameWithoutExtension($RawFilePath)
+    $fullXmp = Get-NormalizedPath -Path ($RawFilePath + ".xmp")
+    $stemXmp = Get-NormalizedPath -Path (Join-Path -Path $dir -ChildPath ($stem + ".xmp"))
 
-    if (Test-Path -LiteralPath $fullXmp -PathType Leaf) {
-        return (Get-NormalizedPath -Path $fullXmp)
+    switch ($NamingMode) {
+        "FullName" { return @($fullXmp) }
+        "BaseName" { return @($stemXmp) }
+        "Both"     { return @($stemXmp, $fullXmp) }
+        default {
+            $paths = [System.Collections.Generic.List[string]]::new()
+            $paths.Add($stemXmp)
+            if ((Test-Path -LiteralPath $fullXmp -PathType Leaf) -and -not $paths.Contains($fullXmp)) {
+                $paths.Add($fullXmp)
+            }
+            return $paths.ToArray()
+        }
     }
-    if (Test-Path -LiteralPath $stemXmp -PathType Leaf) {
-        return (Get-NormalizedPath -Path $stemXmp)
-    }
-
-    if ($NamingMode -eq "FullName") {
-        return (Get-NormalizedPath -Path $fullXmp)
-    }
-    if ($NamingMode -eq "BaseName") {
-        return (Get-NormalizedPath -Path $stemXmp)
-    }
-
-    # Auto mode: match existing convention in the same directory if any *.<ext>.xmp files exist
-    $existingDoubleExt = @(
-        Get-ChildItem -LiteralPath $dir -Filter "*.*.xmp" -File -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    )
-    if ($existingDoubleExt.Count -gt 0) {
-        return (Get-NormalizedPath -Path $fullXmp)
-    }
-
-    return (Get-NormalizedPath -Path $stemXmp)
 }
 
 function Write-TagsToPhotoFile {
@@ -1742,36 +1733,45 @@ function Write-TagsToPhotoFile {
         }
     }
 
-    $args = [System.Collections.Generic.List[string]]::new()
-    $args.Add("-charset")
-    $args.Add("filename=UTF8")
-    $args.Add("-charset")
-    $args.Add("iptc=UTF8")
-    $args.Add("-codedcharacterset=utf8")
+    $extLower = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
+    # Per Adobe DNG spec & ON1 Photo RAW / Lightroom behavior, .dng stores XMP/IPTC metadata embedded inside the file.
+    $useSidecar = ($IsRawFile -and $RawWriteMode -eq "SidecarXmp" -and $extLower -ne ".dng")
 
-    if ($IsRawFile -and $RawWriteMode -eq "SidecarXmp") {
-        $xmpPath = Resolve-RawSidecarXmpPath -RawFilePath $FilePath -NamingMode $RawSidecarNaming
-
-        # Update existing .xmp in-place (preserving ON1/Lightroom/digiKam edits, face regions & People hierarchy)
-        $args.Add("-overwrite_original")
-        if ($PreserveModifyDate) { $args.Add("-P") }
-        $args.Add("-XMP-dc:Subject=")
-        $args.Add("-XMP-lr:HierarchicalSubject=")
-        foreach ($t in $allFlatTags) {
-            $args.Add("-XMP-dc:Subject=$t")
+    if ($useSidecar) {
+        $xmpPaths = @(Resolve-RawSidecarXmpPaths -RawFilePath $FilePath -NamingMode $RawSidecarNaming)
+        foreach ($xmpPath in $xmpPaths) {
+            $args = [System.Collections.Generic.List[string]]::new()
+            $args.Add("-charset")
+            $args.Add("filename=UTF8")
+            $args.Add("-charset")
+            $args.Add("iptc=UTF8")
+            $args.Add("-codedcharacterset=utf8")
+            $args.Add("-overwrite_original")
+            if ($PreserveModifyDate) { $args.Add("-P") }
+            $args.Add("-XMP-dc:Subject=")
+            $args.Add("-XMP-lr:HierarchicalSubject=")
+            foreach ($t in $allFlatTags) {
+                $args.Add("-XMP-dc:Subject=$t")
+            }
+            foreach ($ht in $allHierTags) {
+                $args.Add("-XMP-lr:HierarchicalSubject=$ht")
+            }
+            $args.Add($xmpPath)
+            [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
         }
-        foreach ($ht in $allHierTags) {
-            $args.Add("-XMP-lr:HierarchicalSubject=$ht")
-        }
-        $args.Add($xmpPath)
 
-        [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
         return [PSCustomObject]@{
-            ModifiedPath = $xmpPath
+            ModifiedPath = $xmpPaths[0]
             IsSidecar    = $true
         }
     }
     else {
+        $args = [System.Collections.Generic.List[string]]::new()
+        $args.Add("-charset")
+        $args.Add("filename=UTF8")
+        $args.Add("-charset")
+        $args.Add("iptc=UTF8")
+        $args.Add("-codedcharacterset=utf8")
         $args.Add("-overwrite_original")
         if ($PreserveModifyDate) { $args.Add("-P") }
         $args.Add("-XMP-dc:Subject=")
@@ -2161,10 +2161,13 @@ try {
                         $rec.ContainsKey("LastWriteTimeUtcTicks") -and $rec["LastWriteTimeUtcTicks"] -eq $uf.LastWriteTimeUtc.Ticks -and
                         $rec.ContainsKey("TaggedAtUtc") -and -not [string]::IsNullOrWhiteSpace([string]$rec["TaggedAtUtc"])
                     )
-                    if ($isFileCached -and ($uf.Extension.ToLowerInvariant() -in $script:RawExtensions) -and $RawWriteMode -eq "SidecarXmp") {
-                        $expectedXmp = Resolve-RawSidecarXmpPath -RawFilePath $uf.FullName -NamingMode $RawSidecarNaming
-                        if (-not (Test-Path -LiteralPath $expectedXmp -PathType Leaf)) {
-                            $isFileCached = $false
+                    if ($isFileCached -and ($uf.Extension.ToLowerInvariant() -in $script:RawExtensions) -and ($uf.Extension.ToLowerInvariant() -ne ".dng") -and $RawWriteMode -eq "SidecarXmp") {
+                        $expectedXmps = @(Resolve-RawSidecarXmpPaths -RawFilePath $uf.FullName -NamingMode $RawSidecarNaming)
+                        foreach ($exXmp in $expectedXmps) {
+                            if (-not (Test-Path -LiteralPath $exXmp -PathType Leaf)) {
+                                $isFileCached = $false
+                                break
+                            }
                         }
                     }
                     if (-not $isFileCached) {

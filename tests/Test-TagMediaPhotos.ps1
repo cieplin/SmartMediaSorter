@@ -444,7 +444,7 @@ try {
     $orfJpg = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.jpg"
     $orfRaw = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf"
     $orfXmp = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.orf.xmp"
-    $stemXmpShouldNotExist = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.xmp"
+    $on1Xmp = Join-Path -Path $peopleDir -ChildPath "2026-11-01_125805_000.xmp"
     New-MinimalJpegFile -FilePath $orfJpg
     New-MockRawWithEmbeddedPreview -FilePath $orfRaw
 
@@ -469,16 +469,19 @@ try {
         -PassThru
 
     Assert-True ($peopleStats.Errors -eq 0) "Test 5 completed with 0 errors"
-    Assert-True (-not (Test-Path -LiteralPath $stemXmpShouldNotExist -PathType Leaf)) "Updated existing .orf.xmp in place without creating duplicate .xmp"
+    Assert-True (Test-Path -LiteralPath $on1Xmp -PathType Leaf) "Created ON1/Lightroom-compatible <BaseName>.xmp alongside existing .orf.xmp"
 
     $orfXmpMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfXmp | ConvertFrom-Json)[0]
+    $on1XmpMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $on1Xmp | ConvertFrom-Json)[0]
     $orfJpgMeta = (& $ExifToolPath -j -charset iptc=UTF8 -XMP-dc:Subject -XMP-lr:HierarchicalSubject $orfJpg | ConvertFrom-Json)[0]
     $orfXmpSubjects = @($orfXmpMeta.Subject)
+    $on1XmpSubjects = @($on1XmpMeta.Subject)
     $orfXmpHier     = @($orfXmpMeta.HierarchicalSubject)
     $orfJpgSubjects = @($orfJpgMeta.Subject)
 
     Assert-True (($orfXmpSubjects -contains "People") -and ($orfXmpSubjects -contains "Łukasz")) "RAW .orf.xmp preserved protected People and Łukasz tags even under -ForceRetag -Overwrite"
     Assert-True ($orfXmpHier -contains "People|Łukasz") "RAW .orf.xmp preserved People|Łukasz hierarchy"
+    Assert-True (($on1XmpSubjects -contains "płaskorzeźba") -and ($on1XmpSubjects -contains "People") -and ($on1XmpSubjects -contains "Łukasz")) "ON1-compatible <BaseName>.xmp received both new AI tags and preserved People tags"
     Assert-True (($orfXmpSubjects -contains "płaskorzeźba") -and ($orfJpgSubjects -contains "płaskorzeźba")) "Both JPG and RAW .orf.xmp received new AI tags"
     Assert-True (($orfJpgSubjects -contains "People") -and ($orfJpgSubjects -contains "Łukasz")) "Paired JPG also preserved/synced protected People and Łukasz tags"
     Assert-True (-not ($orfXmpSubjects -contains "stary_tag")) "Overwrite mode replaced non-protected 'stary_tag' while keeping People tags untouched"
@@ -491,6 +494,37 @@ try {
     $peopleDict = Get-Content -LiteralPath (Join-Path $peopleDir ".smartmediasorter_tags.json") -Raw | ConvertFrom-Json
     Assert-True ($peopleDict.ProtectedPeopleTags -contains "łukasz") "Dictionary recorded 'łukasz' in ProtectedPeopleTags"
     Assert-True ($null -eq $peopleDict.Tags.PSObject.Properties["łukasz"] -and $null -eq $peopleDict.Tags.PSObject.Properties["people"]) "Protected people tags were excluded from AI vocabulary Tags"
+
+    # --- TEST 6: Sync-MediaXmpSidecars.ps1 (Convert & Merge <BaseName>.xmp <-> <FullName>.xmp) ---
+    Write-Host "`nRunning Test 6: Sync-MediaXmpSidecars.ps1..." -ForegroundColor Cyan
+    $syncScript = Join-Path -Path $projectRoot -ChildPath "Sync-MediaXmpSidecars.ps1"
+    $syncDir = Join-Path -Path $testRoot -ChildPath "SyncXmpTest"
+    New-Item -Path $syncDir -ItemType Directory -Force | Out-Null
+
+    # Case A: Only .orf.xmp exists -> SyncBoth creates ON1 <BaseName>.xmp
+    $s1Raw  = Join-Path -Path $syncDir -ChildPath "2026-11-05_100000_000.orf"
+    $s1Full = Join-Path -Path $syncDir -ChildPath "2026-11-05_100000_000.orf.xmp"
+    $s1Base = Join-Path -Path $syncDir -ChildPath "2026-11-05_100000_000.xmp"
+    New-MockRawWithEmbeddedPreview -FilePath $s1Raw
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="People" -XMP-dc:Subject="Łukasz" -XMP-lr:HierarchicalSubject="People|Łukasz" $s1Full 2>$null | Out-Null
+
+    # Case B: Both exist with different tags -> SyncBoth merges union into both files
+    $s2Raw  = Join-Path -Path $syncDir -ChildPath "2026-11-05_110000_000.orf"
+    $s2Full = Join-Path -Path $syncDir -ChildPath "2026-11-05_110000_000.orf.xmp"
+    $s2Base = Join-Path -Path $syncDir -ChildPath "2026-11-05_110000_000.xmp"
+    New-MockRawWithEmbeddedPreview -FilePath $s2Raw
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="People" -XMP-dc:Subject="Anna" -XMP-lr:HierarchicalSubject="People|Anna" $s2Full 2>$null | Out-Null
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="góry" -XMP-dc:Subject="zima" $s2Base 2>$null | Out-Null
+
+    $syncStats = & $syncScript -Path $syncDir -Mode "SyncBoth" -NoDatabase -LogPath $logFile -PassThru
+    Assert-True ($syncStats.Errors -eq 0) "Sync-MediaXmpSidecars completed with 0 errors"
+    Assert-True ($syncStats.CopiedToBaseNameXmp -eq 1 -and (Test-Path -LiteralPath $s1Base -PathType Leaf)) "Copied .orf.xmp to ON1-compatible <BaseName>.xmp"
+    Assert-True ($syncStats.MergedBothXmp -eq 1) "Merged divergent <BaseName>.xmp and .orf.xmp into both files"
+
+    $s2FullMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $s2Full | ConvertFrom-Json)[0]
+    $s2BaseMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $s2Base | ConvertFrom-Json)[0]
+    Assert-True ((@($s2FullMeta.Subject) -contains "góry") -and (@($s2FullMeta.Subject) -contains "Anna") -and (@($s2BaseMeta.Subject) -contains "góry") -and (@($s2BaseMeta.Subject) -contains "Anna")) "Both merged XMP sidecars now contain identical union of tags (góry, zima, People, Anna)"
+    Assert-True ((@($s2BaseMeta.HierarchicalSubject) -contains "People|Anna") -and (@($s2FullMeta.HierarchicalSubject) -contains "People|Anna")) "Both merged XMP sidecars preserved People|Anna hierarchy"
 
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
