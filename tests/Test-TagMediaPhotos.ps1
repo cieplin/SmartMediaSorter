@@ -526,6 +526,84 @@ try {
     Assert-True ((@($s2FullMeta.Subject) -contains "góry") -and (@($s2FullMeta.Subject) -contains "Anna") -and (@($s2BaseMeta.Subject) -contains "góry") -and (@($s2BaseMeta.Subject) -contains "Anna")) "Both merged XMP sidecars now contain identical union of tags (góry, zima, People, Anna)"
     Assert-True ((@($s2BaseMeta.HierarchicalSubject) -contains "People|Anna") -and (@($s2FullMeta.HierarchicalSubject) -contains "People|Anna")) "Both merged XMP sidecars preserved People|Anna hierarchy"
 
+    # --- TEST 7: File-Type Filtering (-FileTypeFilter, -IncludeExtensions, -ExcludeExtensions) & Magic-Byte Local LLM Guard ---
+    Write-Host "`nRunning Test 7: File-Type Filtering & Local LLM Format Guard..." -ForegroundColor Cyan
+    $filterDir = Join-Path -Path $testRoot -ChildPath "FilterTest"
+    New-Item -Path $filterDir -ItemType Directory -Force | Out-Null
+
+    $fJpg  = Join-Path -Path $filterDir -ChildPath "photo1.jpg"
+    $fPng  = Join-Path -Path $filterDir -ChildPath "photo2.png"
+    $fHeic = Join-Path -Path $filterDir -ChildPath "photo3.heic"
+    $fWebp = Join-Path -Path $filterDir -ChildPath "photo4.webp"
+    $fMp4  = Join-Path -Path $filterDir -ChildPath "clip1.mp4"
+    $fBad  = Join-Path -Path $filterDir -ChildPath "disguised_video.jpg"
+
+    New-MinimalJpegFile -FilePath $fJpg
+    # Minimal 1x1 PNG
+    $pngBytes = [Convert]::FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    [System.IO.File]::WriteAllBytes($fPng, $pngBytes)
+    # Minimal HEIC (ISOBMFF ftyp heic)
+    $heicBytes = [byte[]](0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63, 0x00, 0x00, 0x00, 0x00)
+    [System.IO.File]::WriteAllBytes($fHeic, $heicBytes)
+    # Minimal WebP (RIFF....WEBP)
+    $webpBytes = [byte[]](0x52, 0x49, 0x46, 0x46, 0x14, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20)
+    [System.IO.File]::WriteAllBytes($fWebp, $webpBytes)
+    # Minimal MP4 (ISOBMFF ftyp mp42)
+    $mp4Bytes = [byte[]](0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32, 0x00, 0x00, 0x00, 0x00)
+    [System.IO.File]::WriteAllBytes($fMp4, $mp4Bytes)
+    [System.IO.File]::WriteAllBytes($fBad, $mp4Bytes)
+
+    # 7A: -FileTypeFilter LocalLlmSafe skips .heic/.webp/.mp4 at scan time and skips disguised video via magic bytes
+    $gpuBefore7 = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
+    $filterStatsA = & $taggerScript `
+        -Path $filterDir `
+        -RoutingMode "LocalOnly" `
+        -LocalProvider "LlamaCpp" `
+        -LocalGpuEndpoint "$baseUrl/gpu" `
+        -FileTypeFilter "LocalLlmSafe" `
+        -NoDatabase `
+        -LogPath $logFile `
+        -WhatIf `
+        -PassThru
+
+    $gpuAfter7A = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
+    Assert-True ($filterStatsA.TotalFilesScanned -eq 3) "LocalLlmSafe scanned only .jpg/.png files (3 files, excluding .heic/.webp/.mp4)"
+    Assert-True ($filterStatsA.TaggedViaLocalGpu -eq 2) "Valid .jpg and .png were sent to local LLM (2 calls)"
+    Assert-True ($filterStatsA.SkippedUnsupportedFormat -eq 1) "Disguised MP4 video with .jpg extension was blocked by magic-byte validation"
+    Assert-True ($filterStatsA.Errors -eq 0) "Zero errors during LocalLlmSafe test"
+    Assert-True (($gpuAfter7A - $gpuBefore7) -eq 2) "Mock GPU server received exactly 2 valid image requests (disguised video never sent)"
+
+    # 7B: -IncludeExtensions with unsupported .mp4 ignores .mp4 and includes only .png
+    $filterStatsB = & $taggerScript `
+        -Path $filterDir `
+        -RoutingMode "LocalOnly" `
+        -LocalProvider "LlamaCpp" `
+        -LocalGpuEndpoint "$baseUrl/gpu" `
+        -IncludeExtensions @("png", ".mp4") `
+        -NoDatabase `
+        -LogPath $logFile `
+        -WhatIf `
+        -PassThru
+    Assert-True ($filterStatsB.TotalFilesScanned -eq 1 -and $filterStatsB.TaggedViaLocalGpu -eq 1) "-IncludeExtensions @('png','.mp4') ignored .mp4 and scanned only photo2.png"
+
+    # 7C: -FileTypeFilter AllPhotos -ExcludeExtensions ".webp" with LocalProvider LlamaCpp blocks .heic before calling local LLM
+    $gpuBefore7C = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
+    $filterStatsC = & $taggerScript `
+        -Path $filterDir `
+        -RoutingMode "LocalOnly" `
+        -LocalProvider "LlamaCpp" `
+        -LocalGpuEndpoint "$baseUrl/gpu" `
+        -FileTypeFilter "AllPhotos" `
+        -ExcludeExtensions @(".webp", ".png") `
+        -NoDatabase `
+        -LogPath $logFile `
+        -WhatIf `
+        -PassThru
+    $gpuAfter7C = (Get-Content -LiteralPath $mockStateFile -Raw | ConvertFrom-Json).gpu_calls
+    Assert-True ($filterStatsC.TotalFilesScanned -eq 3) "AllPhotos minus .webp/.png scanned photo1.jpg, photo3.heic, disguised_video.jpg"
+    Assert-True ($filterStatsC.TaggedViaLocalGpu -eq 1 -and ($gpuAfter7C - $gpuBefore7C) -eq 1) "Only valid JPEG reached local LLM; HEIC and disguised video were blocked pre-flight"
+    Assert-True ($filterStatsC.SkippedUnsupportedFormat -eq 2 -and $filterStatsC.Errors -eq 0) "HEIC and disguised video counted as SkippedUnsupportedFormat (2) with 0 errors"
+
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
 finally {

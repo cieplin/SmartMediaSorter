@@ -133,6 +133,9 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "Int"; Prop = "MaxTags"; Min = 1; Max = 20; LabelKey = "FldMaxTags" }
                 @{ Kind = "Cycle"; Prop = "ExistingTagMode"; LabelKey = "FldExistingTagMode"; Choices = @("Complete", "Skip", "Overwrite") }
                 @{ Kind = "Cycle"; Prop = "RawSidecarNaming"; LabelKey = "FldRawSidecarNaming"; Choices = @("Auto", "Both", "BaseName", "FullName") }
+                @{ Kind = "Cycle"; Prop = "FileTypeFilter"; LabelKey = "FldFileTypeFilter"; Choices = @("AllPhotos", "LocalLlmSafe", "RasterOnly", "RawOnly") }
+                @{ Kind = "String"; Prop = "IncludeExtensions"; AllowEmpty = $true; LabelKey = "FldIncludeExts" }
+                @{ Kind = "String"; Prop = "ExcludeExtensions"; AllowEmpty = $true; LabelKey = "FldExcludeExts" }
                 @{ Kind = "Bool"; Prop = "ForceRetag"; LabelKey = "FldForceRetag" }
             )
         }

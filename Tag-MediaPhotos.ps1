@@ -49,6 +49,9 @@ param(
     [Parameter()][string]$DatabasePath = "",
     [Parameter()][switch]$NoDatabase,
     [Parameter()][switch]$ForceRetag,
+    [Parameter()][ValidateSet("AllPhotos", "LocalLlmSafe", "RasterOnly", "RawOnly")][string]$FileTypeFilter = "AllPhotos",
+    [Parameter()][AllowEmptyCollection()][string[]]$IncludeExtensions = @(),
+    [Parameter()][AllowEmptyCollection()][string[]]$ExcludeExtensions = @(),
     [Parameter()][ValidateNotNullOrEmpty()][string]$ExifToolPath = "exiftool",
     [Parameter()][ValidateRange(256, 4096)][int]$MaxImageDimension = 1024,
     [Parameter()][ValidateRange(0, 500)][int]$MaxPromptVocabularyTags = 80,
@@ -130,6 +133,48 @@ $invokeBillingSync = {
 }
 if ($RoutingMode -in @("CloudWithLocalFallback", "CloudOnly")) { & $invokeBillingSync }
 
+$normalizeExtList = {
+    param([string[]]$RawList)
+    $out = [System.Collections.Generic.List[string]]::new()
+    foreach ($entry in @($RawList)) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        foreach ($token in ($entry -split '[,;\s]+')) {
+            $t = $token.Trim().ToLowerInvariant()
+            if ([string]::IsNullOrWhiteSpace($t)) { continue }
+            if (-not $t.StartsWith('.')) { $t = ".$t" }
+            if (-not $out.Contains($t)) { $out.Add($t) }
+        }
+    }
+    return @($out.ToArray())
+}
+
+$baseExtList = switch ($FileTypeFilter) {
+    "LocalLlmSafe" { $script:LocalLlmSafeExts }
+    "RasterOnly"   { $script:RasterExtensions }
+    "RawOnly"      { $script:RawExtensions }
+    default        { $script:AllSupportedExts }
+}
+$effectiveExtensions = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($e in $baseExtList) { [void]$effectiveExtensions.Add($e) }
+
+$normIncludeExts = @(& $normalizeExtList $IncludeExtensions)
+if ($normIncludeExts.Count -gt 0) {
+    $allowedInclude = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($e in $normIncludeExts) {
+        if ($e -notin $script:AllSupportedExts) {
+            Write-SorterLog -Message "Ignoring unsupported extension '$e' in -IncludeExtensions (only photo raster/RAW formats are supported; video/non-photo files are never sent to AI)." -Level "WARN" -LogFile $LogPath
+            continue
+        }
+        [void]$allowedInclude.Add($e)
+    }
+    $effectiveExtensions.IntersectWith($allowedInclude)
+}
+
+$normExcludeExts = @(& $normalizeExtList $ExcludeExtensions)
+foreach ($e in $normExcludeExts) { [void]$effectiveExtensions.Remove($e) }
+
+Write-SorterLog -Message "Active file filter: FileTypeFilter=$FileTypeFilter, EffectiveExtensions=[$(@($effectiveExtensions | Sort-Object) -join ', ')]" -Level "INFO" -LogFile $LogPath
+
 $scannedFilesList = [System.Collections.Generic.List[System.IO.FileInfo]]::new()
 $dirStack = [System.Collections.Generic.Stack[System.IO.DirectoryInfo]]::new()
 $dirStack.Push([System.IO.DirectoryInfo]::new($resolvedPath))
@@ -139,7 +184,7 @@ while ($dirStack.Count -gt 0) {
     try {
         foreach ($f in $currDir.GetFiles()) {
             if ([bool]($f.Attributes -band ([System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System)) -or $f.Name.StartsWith('.')) { continue }
-            if ($f.Extension.ToLowerInvariant() -in $script:AllSupportedExts) { $scannedFilesList.Add($f) }
+            if ($effectiveExtensions.Contains($f.Extension)) { $scannedFilesList.Add($f) }
         }
     } catch { Write-SorterLog -Message "Cannot list files in '$($currDir.FullName)': $($_.Exception.Message)" -Level "WARN" -LogFile $LogPath }
 
@@ -159,19 +204,19 @@ $allMediaFiles = @($scannedFilesList | Sort-Object -Property FullName)
 $photoUnits    = @(Group-MediaPhotoUnits -Files $allMediaFiles -Database $sorterDb)
 
 $stats = [ordered]@{
-    TotalFilesScanned    = $allMediaFiles.Count
-    PhotoUnitsTotal      = $photoUnits.Count
-    PairsGrouped         = @($photoUnits | Where-Object { $_.RasterFiles.Count -gt 0 -and $_.RawFiles.Count -gt 0 }).Count
-    CacheHits            = 0; SkippedAlreadyTagged = 0; PairSyncedWithoutAi = 0
-    TaggedViaCloud       = 0; TaggedViaLocalGpu    = 0; TaggedViaNasFallback = 0
-    BudgetCapTriggered   = $false; FilesUpdated = 0; SidecarsWritten = 0; Errors = 0
-    CloudSpentMonthUsd   = [double]$monthBudget["EffectiveSpentUsd"]
-    CloudBudgetCapUsd    = [double]$cloudBudgetCapUsd
-    VocabularySize       = $tagDictionary["Tags"].Count
-    LogPath              = (Resolve-Path -LiteralPath $LogPath).Path
-    DatabasePath         = if ($NoDatabase) { $null } else { $DatabasePath }
-    TagsDictionaryPath   = $TagsDictionaryPath
-    BudgetLedgerPath     = $BudgetLedgerPath
+    TotalFilesScanned        = $allMediaFiles.Count
+    PhotoUnitsTotal          = $photoUnits.Count
+    PairsGrouped             = @($photoUnits | Where-Object { $_.RasterFiles.Count -gt 0 -and $_.RawFiles.Count -gt 0 }).Count
+    CacheHits                = 0; SkippedAlreadyTagged = 0; SkippedUnsupportedFormat = 0; PairSyncedWithoutAi = 0
+    TaggedViaCloud           = 0; TaggedViaLocalGpu    = 0; TaggedViaNasFallback = 0
+    BudgetCapTriggered       = $false; FilesUpdated = 0; SidecarsWritten = 0; Errors = 0
+    CloudSpentMonthUsd       = [double]$monthBudget["EffectiveSpentUsd"]
+    CloudBudgetCapUsd        = [double]$cloudBudgetCapUsd
+    VocabularySize           = $tagDictionary["Tags"].Count
+    LogPath                  = (Resolve-Path -LiteralPath $LogPath).Path
+    DatabasePath             = if ($NoDatabase) { $null } else { $DatabasePath }
+    TagsDictionaryPath       = $TagsDictionaryPath
+    BudgetLedgerPath         = $BudgetLedgerPath
 }
 
 if ($photoUnits.Count -eq 0) {
@@ -313,7 +358,11 @@ try {
             elseif ($needsAi) {
                 $previewFile = if ($unit.RasterFiles.Count -gt 0) { $unit.RasterFiles[0] } else { $unit.RawFiles[0] }
                 $imgPayload  = Get-ResizedImageBase64 -FilePath $previewFile.FullName -MaxDimension $MaxImageDimension -ExifToolBinary $resolvedExifTool
-                if ($null -eq $imgPayload) { throw "Could not extract or decode image preview for '$($previewFile.FullName)'." }
+                if ($null -eq $imgPayload) {
+                    $stats.SkippedUnsupportedFormat++
+                    Write-SorterLog -Message "Skipping '$($unit.BaseName)' ('$($previewFile.Name)'): could not extract or decode a valid image preview (corrupted, video, or non-image file)." -Level "WARN" -LogFile $LogPath
+                    continue
+                }
 
                 if ($RoutingMode -in @("CloudWithLocalFallback", "CloudOnly") -and -not $cloudDisabledForRun -and (([datetime]::UtcNow - $lastCloudSyncUtc).TotalSeconds -ge $CloudSyncIntervalSeconds)) {
                     & $invokeBillingSync; $lastCloudSyncUtc = [datetime]::UtcNow
@@ -367,6 +416,12 @@ try {
                 elseif ($RoutingMode -eq "CloudOnly") {
                     Write-SorterLog -Message "CloudOnly mode halted for '$($unit.BaseName)': monthly budget cap reached or API key missing." -Level "WARN" -LogFile $LogPath
                     break
+                }
+
+                if ($null -eq $aiResult -and $RoutingMode -ne "CloudOnly" -and ($LocalProvider -in @("LlamaCpp", "Ollama")) -and (-not $imgPayload.IsLocalLlmSafe)) {
+                    $stats.SkippedUnsupportedFormat++
+                    Write-SorterLog -Message "Skipping local $LocalProvider request for '$($unit.BaseName)' ('$($previewFile.Name)'): detected format '$($imgPayload.DetectedFormat)' is not supported by llama.cpp/Ollama decoder (requires JPEG/PNG/GIF/BMP). Use -FileTypeFilter LocalLlmSafe or -ExcludeExtensions to filter these files." -Level "WARN" -LogFile $LogPath
+                    continue
                 }
 
                 if ($null -eq $aiResult -and $RoutingMode -ne "CloudOnly" -and -not $localGpuDisabledForRun -and -not [string]::IsNullOrWhiteSpace($LocalGpuEndpoint)) {
@@ -459,7 +514,7 @@ finally {
 
 $stats.CloudSpentMonthUsd = [double]$monthBudget["EffectiveSpentUsd"]
 $stats.VocabularySize     = $tagDictionary["Tags"].Count
-Write-SorterLog -Message "Completed Tag-MediaPhotos: Units=$($stats.PhotoUnitsTotal), Pairs=$($stats.PairsGrouped), Cloud=$($stats.TaggedViaCloud), LocalGPU=$($stats.TaggedViaLocalGpu), NAS=$($stats.TaggedViaNasFallback), CacheHits=$($stats.CacheHits), Skipped=$($stats.SkippedAlreadyTagged), CloudSpend=`$$([Math]::Round($stats.CloudSpentMonthUsd, 4))/`$$($stats.CloudBudgetCapUsd), Errors=$($stats.Errors)." -Level "INFO" -LogFile $LogPath
+Write-SorterLog -Message "Completed Tag-MediaPhotos: Units=$($stats.PhotoUnitsTotal), Pairs=$($stats.PairsGrouped), Cloud=$($stats.TaggedViaCloud), LocalGPU=$($stats.TaggedViaLocalGpu), NAS=$($stats.TaggedViaNasFallback), CacheHits=$($stats.CacheHits), Skipped=$($stats.SkippedAlreadyTagged), UnsupportedSkipped=$($stats.SkippedUnsupportedFormat), CloudSpend=`$$([Math]::Round($stats.CloudSpentMonthUsd, 4))/`$$($stats.CloudBudgetCapUsd), Errors=$($stats.Errors)." -Level "INFO" -LogFile $LogPath
 
 Write-Host ""
 Write-Host "=== Tag-MediaPhotos Summary ===" -ForegroundColor Cyan
@@ -468,7 +523,7 @@ Write-Host "Tagged via Cloud    : $($stats.TaggedViaCloud)" -ForegroundColor Gre
 Write-Host "Tagged via LocalGPU : $($stats.TaggedViaLocalGpu)" -ForegroundColor Cyan
 Write-Host "Tagged via NAS CPU  : $($stats.TaggedViaNasFallback)" -ForegroundColor DarkCyan
 Write-Host "Pair synced (no AI) : $($stats.PairSyncedWithoutAi)" -ForegroundColor Gray
-Write-Host "Cache / Already OK  : $($stats.CacheHits) cache hits, $($stats.SkippedAlreadyTagged) already tagged" -ForegroundColor Gray
+Write-Host "Cache / Already OK  : $($stats.CacheHits) cache hits, $($stats.SkippedAlreadyTagged) already tagged, $($stats.SkippedUnsupportedFormat) unsupported/corrupt skipped" -ForegroundColor Gray
 Write-Host ("Cloud budget ({0}): `${1:N4} / `${2:N2} cap ({3}% of `${4:N2}) [Sync: {5}]" -f $currentMonthKey, $stats.CloudSpentMonthUsd, $stats.CloudBudgetCapUsd, $CloudBudgetThresholdPercent, $MonthlyCloudBudgetUsd, $monthBudget["CloudSyncSource"]) -ForegroundColor $(if ($stats.BudgetCapTriggered) { "Yellow" } else { "Green" })
 Write-Host "Vocabulary tags     : $($stats.VocabularySize) ($TagsDictionaryPath)" -ForegroundColor Gray
 Write-Host "Errors              : $($stats.Errors)" -ForegroundColor $(if ($stats.Errors -gt 0) { "Red" } else { "Gray" })
