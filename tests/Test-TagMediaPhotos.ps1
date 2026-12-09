@@ -652,6 +652,64 @@ try {
         $env:SMARTMEDIA_TAGS_DICTIONARY_PATH = $prevTagsEnv
     }
 
+    # --- TEST 9: Build-CentralTagsDictionary.ps1 (Recursive Merge, Deduplication & Cleanup) ---
+    Write-Host "`nRunning Test 9: Build-CentralTagsDictionary.ps1..." -ForegroundColor Cyan
+    $buildScript = Join-Path -Path $projectRoot -ChildPath "Build-CentralTagsDictionary.ps1"
+    $mergeRoot   = Join-Path -Path $testRoot -ChildPath "CentralMergeTest"
+    $subA        = Join-Path -Path $mergeRoot -ChildPath "2024\2024-07"
+    $subB        = Join-Path -Path $mergeRoot -ChildPath "2025\2025-08"
+    $centralOut  = Join-Path -Path $testRoot -ChildPath "central_merged_tags.json"
+    New-Item -Path $subA, $subB -ItemType Directory -Force | Out-Null
+
+    $dictA = Join-Path -Path $subA -ChildPath ".smartmediasorter_tags.json"
+    $dictB = Join-Path -Path $subB -ChildPath ".smartmediasorter_tags.json"
+
+    [System.IO.File]::WriteAllText($dictA, (@{
+        Version = 1; Language = "pl"; UpdatedUtc = "2025-01-01T00:00:00Z"
+        ProtectedPeopleTags = @("Jan Kowalski")
+        Aliases = @{ "piesek" = "pies" }
+        Tags = @{
+            "zachod slonca" = @{ Count = 3; LastUsedUtc = "2025-01-01T00:00:00Z" }
+            "las"           = @{ Count = 2; LastUsedUtc = "2025-01-01T00:00:00Z" }
+            "piesek"        = @{ Count = 1; LastUsedUtc = "2025-01-01T00:00:00Z" }
+        }
+    } | ConvertTo-Json -Depth 5), [System.Text.Encoding]::UTF8)
+
+    [System.IO.File]::WriteAllText($dictB, (@{
+        Version = 1; Language = "pl"; UpdatedUtc = "2026-01-01T00:00:00Z"
+        ProtectedPeopleTags = @("Anna")
+        Aliases = @{ "kotek" = "kot" }
+        Tags = @{
+            "zachód słońca" = @{ Count = 4; LastUsedUtc = "2026-01-01T00:00:00Z" }
+            "LAS"           = @{ Count = 5; LastUsedUtc = "2026-01-01T00:00:00Z" }
+            "jan kowalski"  = @{ Count = 2; LastUsedUtc = "2026-01-01T00:00:00Z" }
+        }
+    } | ConvertTo-Json -Depth 5), [System.Text.Encoding]::UTF8)
+
+    # Also add a tagged photo in subB with a new tag ('plaża') and a duplicate ('las')
+    $mPhoto = Join-Path -Path $subB -ChildPath "beach.jpg"
+    New-MinimalJpegFile -FilePath $mPhoto
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="plaża" -XMP-dc:Subject="las" -XMP-lr:HierarchicalSubject="People|Marek" $mPhoto 2>$null | Out-Null
+
+    # 9A: -WhatIf does not write central file or remove local dicts
+    $buildWhatIf = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -RemoveLocalDictionaries -LogPath $logFile -WhatIf -PassThru
+    Assert-True ((-not $buildWhatIf.Written) -and (-not (Test-Path -LiteralPath $centralOut -PathType Leaf))) "Build-CentralTagsDictionary -WhatIf did not write output file"
+    Assert-True ((Test-Path -LiteralPath $dictA -PathType Leaf) -and (Test-Path -LiteralPath $dictB -PathType Leaf)) "Build-CentralTagsDictionary -WhatIf kept local dictionaries untouched"
+
+    # 9B: Live merge + cleanup
+    $buildLive = & $buildScript -Path $mergeRoot -TagsDictionaryPath $centralOut -RemoveLocalDictionaries -LogPath $logFile -PassThru
+    Assert-True ($buildLive.Written -and (Test-Path -LiteralPath $centralOut -PathType Leaf)) "Build-CentralTagsDictionary created central dictionary file"
+    Assert-True ($buildLive.LocalDictionariesFound -eq 2 -and $buildLive.LocalDictionariesRemoved -eq 2) "Merged and removed 2 local sub-folder dictionaries"
+    Assert-True ((-not (Test-Path -LiteralPath $dictA -PathType Leaf)) -and (-not (Test-Path -LiteralPath $dictB -PathType Leaf))) "Local sub-folder dictionaries were removed after merge"
+
+    $mergedJson = Get-Content -LiteralPath $centralOut -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["zachód słońca"] -and $null -eq $mergedJson.Tags.PSObject.Properties["zachod slonca"]) "Deduplicated 'zachod slonca' + 'zachód słońca' preferring diacritic spelling"
+    Assert-True ([int]$mergedJson.Tags."zachód słońca".Count -eq 7) "Summed counts for deduplicated 'zachód słońca' (3 + 4 = 7)"
+    Assert-True ([int]$mergedJson.Tags.las.Count -eq 8) "Summed counts across dicts and photo metadata for 'las' (2 + 5 + 1 = 8)"
+    Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["pies"] -and $null -eq $mergedJson.Tags.PSObject.Properties["piesek"]) "Resolved alias 'piesek' -> 'pies' during merge"
+    Assert-True ($null -ne $mergedJson.Tags.PSObject.Properties["plaża"]) "Harvested 'plaża' tag directly from photo XMP metadata"
+    Assert-True ($null -eq $mergedJson.Tags.PSObject.Properties["jan kowalski"] -and ($mergedJson.ProtectedPeopleTags -contains "jan kowalski") -and ($mergedJson.ProtectedPeopleTags -contains "marek")) "Excluded protected person names from Tags and preserved them in ProtectedPeopleTags"
+
     Write-Host "`nALL TAG-MEDIAPHOTOS INTEGRATION TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
 finally {
