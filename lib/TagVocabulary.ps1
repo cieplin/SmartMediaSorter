@@ -722,8 +722,16 @@ function Write-TagsToPhotoFile {
     }
     $allFlatTags = & $mergeUnique $ProtectedFlatTags $Tags
     $allHierTags = & $mergeUnique $ProtectedHierarchicalTags $Tags
-    $baseArgs    = @("-charset", "filename=UTF8", "-charset", "iptc=UTF8", "-codedcharacterset=utf8", "-overwrite_original")
+    $baseArgs    = @("-m", "-charset", "filename=UTF8", "-charset", "iptc=UTF8", "-codedcharacterset=utf8", "-overwrite_original")
     if ($PreserveModifyDate) { $baseArgs += "-P" }
+
+    $assertExifWriteOk = {
+        param([string]$Output, [string]$Target)
+        $trimmed = if ($null -ne $Output) { $Output.Trim() } else { "" }
+        if ($trimmed -match '(?i)weren''t updated due to errors' -or ($trimmed -notmatch '(?i)\b1 image files? (?:updated|created|unchanged)')) {
+            throw "ExifTool failed to write tags to '$Target': $trimmed"
+        }
+    }
 
     $extLower = [System.IO.Path]::GetExtension($FilePath).ToLowerInvariant()
     if ($IsRawFile -and $RawWriteMode -eq "SidecarXmp" -and $extLower -ne ".dng") {
@@ -733,7 +741,8 @@ function Write-TagsToPhotoFile {
             foreach ($t in $allFlatTags)  { $args.Add("-XMP-dc:Subject=$t") }
             foreach ($ht in $allHierTags) { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
             $args.Add($xmpPath)
-            [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
+            $exifOut = Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray()
+            & $assertExifWriteOk $exifOut $xmpPath
         }
         return [PSCustomObject]@{ ModifiedPath = $xmpPaths[0]; IsSidecar = $true }
     }
@@ -742,7 +751,8 @@ function Write-TagsToPhotoFile {
     foreach ($t in $allFlatTags)  { $args.Add("-XMP-dc:Subject=$t"); $args.Add("-IPTC:Keywords=$t") }
     foreach ($ht in $allHierTags) { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
     $args.Add("-EXIF:XPKeywords=$($allFlatTags -join ';')"); $args.Add($FilePath)
-    [void](Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray())
+    $exifOut = Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray()
+    & $assertExifWriteOk $exifOut $FilePath
     return [PSCustomObject]@{ ModifiedPath = (Get-NormalizedPath -Path $FilePath); IsSidecar = $false }
 }
 

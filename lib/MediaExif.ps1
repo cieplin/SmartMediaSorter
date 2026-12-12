@@ -441,6 +441,7 @@ function Write-MergedTagsToXmp {
     )
 
     $args = [System.Collections.Generic.List[string]]::new()
+    $args.Add("-m")
     $args.Add("-charset"); $args.Add("filename=UTF8")
     $args.Add("-charset"); $args.Add("iptc=UTF8")
     $args.Add("-codedcharacterset=utf8")
@@ -450,5 +451,9 @@ function Write-MergedTagsToXmp {
     foreach ($s in $Subjects) { $args.Add("-XMP-dc:Subject=$s") }
     foreach ($h in $HierarchicalSubject) { $args.Add("-XMP-lr:HierarchicalSubject=$h") }
     $args.Add($TargetXmpPath)
-    [void](Invoke-ExifToolStayOpenCommand -Session $Session -Arguments $args.ToArray())
+    $exifOut = Invoke-ExifToolStayOpenCommand -Session $Session -Arguments $args.ToArray()
+    $trimmed = if ($null -ne $exifOut) { $exifOut.Trim() } else { "" }
+    if ($trimmed -match '(?i)weren''t updated due to errors' -or ($trimmed -notmatch '(?i)\b1 image files? (?:updated|created|unchanged)')) {
+        throw "ExifTool failed to write XMP tags to '$TargetXmpPath': $trimmed"
+    }
 }
