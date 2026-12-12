@@ -147,6 +147,7 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "Cycle"; Prop = "Mode"; LabelKey = "FldSyncMode"; Choices = @("SyncBoth", "FullNameToBaseName", "BaseNameToFullName") }
                 @{ Kind = "Bool"; Prop = "EmbedDngFromSidecar"; LabelKey = "FldEmbedDng" }
                 @{ Kind = "Bool"; Prop = "RemoveSourceSidecar"; LabelKey = "FldRemoveSrcXmp" }
+                @{ Kind = "Int"; Prop = "ThrottleLimit"; Min = 1; Max = 64; LabelKey = "FldThrottleLimit" }
             )
         }
     }

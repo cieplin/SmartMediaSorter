@@ -500,8 +500,8 @@ try {
     Assert-True ($peopleDict.ProtectedPeopleTags -contains "łukasz") "Dictionary recorded 'łukasz' in ProtectedPeopleTags"
     Assert-True ($null -eq $peopleDict.Tags.PSObject.Properties["łukasz"] -and $null -eq $peopleDict.Tags.PSObject.Properties["people"]) "Protected people tags were excluded from AI vocabulary Tags"
 
-    # --- TEST 6: Sync-MediaXmpSidecars.ps1 (Convert & Merge <BaseName>.xmp <-> <FullName>.xmp) ---
-    Write-Host "`nRunning Test 6: Sync-MediaXmpSidecars.ps1..." -ForegroundColor Cyan
+    # --- TEST 6: Sync-MediaXmpSidecars.ps1 (Parallel & Sequential Convert & Merge <BaseName>.xmp <-> <FullName>.xmp) ---
+    Write-Host "`nRunning Test 6: Sync-MediaXmpSidecars.ps1 (parallel -ThrottleLimit 4 & sequential)..." -ForegroundColor Cyan
     $syncScript = Join-Path -Path $projectRoot -ChildPath "Sync-MediaXmpSidecars.ps1"
     $syncDir = Join-Path -Path $testRoot -ChildPath "SyncXmpTest"
     New-Item -Path $syncDir -ItemType Directory -Force | Out-Null
@@ -521,15 +521,63 @@ try {
     & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="People" -XMP-dc:Subject="Anna" -XMP-lr:HierarchicalSubject="People|Anna" $s2Full 2>$null | Out-Null
     & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="góry" -XMP-dc:Subject="zima" $s2Base 2>$null | Out-Null
 
-    $syncStats = & $syncScript -Path $syncDir -Mode "SyncBoth" -NoDatabase -LogPath $logFile -PassThru
-    Assert-True ($syncStats.Errors -eq 0) "Sync-MediaXmpSidecars completed with 0 errors"
+    # Case C: Only <BaseName>.xmp exists -> SyncBoth creates <FullName>.xmp
+    $s3Raw  = Join-Path -Path $syncDir -ChildPath "2026-11-05_120000_000.orf"
+    $s3Full = Join-Path -Path $syncDir -ChildPath "2026-11-05_120000_000.orf.xmp"
+    $s3Base = Join-Path -Path $syncDir -ChildPath "2026-11-05_120000_000.xmp"
+    New-MockRawWithEmbeddedPreview -FilePath $s3Raw
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="las" -XMP-dc:Subject="jesień" $s3Base 2>$null | Out-Null
+
+    # Case D: Both exist and are already identical -> AlreadyInSync
+    $s4Raw  = Join-Path -Path $syncDir -ChildPath "2026-11-05_130000_000.orf"
+    $s4Full = Join-Path -Path $syncDir -ChildPath "2026-11-05_130000_000.orf.xmp"
+    $s4Base = Join-Path -Path $syncDir -ChildPath "2026-11-05_130000_000.xmp"
+    New-MockRawWithEmbeddedPreview -FilePath $s4Raw
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="morze" $s4Full 2>$null | Out-Null
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="morze" $s4Base 2>$null | Out-Null
+
+    # Case E: Two RAWs sharing the exact same stem (.orf + .arw) to verify collision-free grouping
+    $s5Orf     = Join-Path -Path $syncDir -ChildPath "2026-11-05_140000_000.orf"
+    $s5Arw     = Join-Path -Path $syncDir -ChildPath "2026-11-05_140000_000.arw"
+    $s5OrfFull = Join-Path -Path $syncDir -ChildPath "2026-11-05_140000_000.orf.xmp"
+    $s5ArwFull = Join-Path -Path $syncDir -ChildPath "2026-11-05_140000_000.arw.xmp"
+    $s5Base    = Join-Path -Path $syncDir -ChildPath "2026-11-05_140000_000.xmp"
+    New-MockRawWithEmbeddedPreview -FilePath $s5Orf
+    New-MockRawWithEmbeddedPreview -FilePath $s5Arw
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="portret" $s5OrfFull 2>$null | Out-Null
+    & $ExifToolPath -overwrite_original -charset iptc=UTF8 -XMP-dc:Subject="studio" $s5Base 2>$null | Out-Null
+
+    # 6A: Parallel -WhatIf must leave filesystem untouched
+    $syncWhatIf = & $syncScript -Path $syncDir -Mode "SyncBoth" -ThrottleLimit 4 -NoDatabase -LogPath $logFile -WhatIf -PassThru
+    Assert-True ($syncWhatIf.Errors -eq 0) "Parallel Sync-MediaXmpSidecars -WhatIf completed with 0 errors"
+    Assert-True ($syncWhatIf.CopiedToBaseNameXmp -eq 0 -and $syncWhatIf.CopiedToFullNameXmp -eq 0 -and $syncWhatIf.MergedBothXmp -eq 0) "Parallel -WhatIf performed 0 writes"
+    Assert-True ($syncWhatIf.AlreadyInSync -eq 1) "Parallel -WhatIf detected 1 AlreadyInSync pair"
+    Assert-True (-not (Test-Path -LiteralPath $s1Base -PathType Leaf) -and -not (Test-Path -LiteralPath $s3Full -PathType Leaf)) "Parallel -WhatIf left missing sidecars uncreated"
+
+    # 6B: Parallel live run (-ThrottleLimit 4)
+    $syncStats = & $syncScript -Path $syncDir -Mode "SyncBoth" -ThrottleLimit 4 -NoDatabase -LogPath $logFile -PassThru
+    Assert-True ($syncStats.Errors -eq 0) "Parallel Sync-MediaXmpSidecars completed with 0 errors"
+    Assert-True ($syncStats.RawFilesScanned -eq 6) "Parallel Sync-MediaXmpSidecars scanned all 6 RAW files"
     Assert-True ($syncStats.CopiedToBaseNameXmp -eq 1 -and (Test-Path -LiteralPath $s1Base -PathType Leaf)) "Copied .orf.xmp to ON1-compatible <BaseName>.xmp"
-    Assert-True ($syncStats.MergedBothXmp -eq 1) "Merged divergent <BaseName>.xmp and .orf.xmp into both files"
+    Assert-True ($syncStats.CopiedToFullNameXmp -eq 2 -and (Test-Path -LiteralPath $s3Full -PathType Leaf) -and (Test-Path -LiteralPath $s5ArwFull -PathType Leaf)) "Copied <BaseName>.xmp to <FullName>.xmp (including shared-stem .arw)"
+    Assert-True ($syncStats.MergedBothXmp -eq 2) "Merged divergent <BaseName>.xmp and .orf.xmp pairs across parallel workers"
+    Assert-True ($syncStats.AlreadyInSync -eq 1) "Preserved AlreadyInSync count in parallel mode"
 
     $s2FullMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $s2Full | ConvertFrom-Json)[0]
     $s2BaseMeta = (& $ExifToolPath -j -XMP-dc:Subject -XMP-lr:HierarchicalSubject $s2Base | ConvertFrom-Json)[0]
     Assert-True ((@($s2FullMeta.Subject) -contains "góry") -and (@($s2FullMeta.Subject) -contains "Anna") -and (@($s2BaseMeta.Subject) -contains "góry") -and (@($s2BaseMeta.Subject) -contains "Anna")) "Both merged XMP sidecars now contain identical union of tags (góry, zima, People, Anna)"
     Assert-True ((@($s2BaseMeta.HierarchicalSubject) -contains "People|Anna") -and (@($s2FullMeta.HierarchicalSubject) -contains "People|Anna")) "Both merged XMP sidecars preserved People|Anna hierarchy"
+
+    $s5BaseMeta = (& $ExifToolPath -j -XMP-dc:Subject $s5Base | ConvertFrom-Json)[0]
+    $s5OrfMeta  = (& $ExifToolPath -j -XMP-dc:Subject $s5OrfFull | ConvertFrom-Json)[0]
+    Assert-True ((@($s5BaseMeta.Subject) -contains "portret") -and (@($s5BaseMeta.Subject) -contains "studio") -and (@($s5OrfMeta.Subject) -contains "portret") -and (@($s5OrfMeta.Subject) -contains "studio")) "Shared-stem RAWs merged cleanly without race conditions"
+
+    # 6C: Sequential re-run (-ThrottleLimit 1) finishes propagating shared-stem tags to .arw.xmp if .arw ran before .orf
+    $syncSeq = & $syncScript -Path $syncDir -Mode "SyncBoth" -ThrottleLimit 1 -NoDatabase -LogPath $logFile -PassThru
+    Assert-True ($syncSeq.Errors -eq 0 -and ($syncSeq.AlreadyInSync + $syncSeq.MergedBothXmp) -eq 6 -and $syncSeq.CopiedToBaseNameXmp -eq 0 -and $syncSeq.CopiedToFullNameXmp -eq 0) "Sequential re-run (-ThrottleLimit 1) completed with 0 errors"
+
+    $syncFinal = & $syncScript -Path $syncDir -Mode "SyncBoth" -ThrottleLimit 4 -NoDatabase -LogPath $logFile -PassThru
+    Assert-True ($syncFinal.Errors -eq 0 -and $syncFinal.AlreadyInSync -eq 6 -and $syncFinal.MergedBothXmp -eq 0 -and $syncFinal.CopiedToBaseNameXmp -eq 0 -and $syncFinal.CopiedToFullNameXmp -eq 0) "Final parallel verification confirmed all 6 RAW sidecars are AlreadyInSync"
 
     # --- TEST 7: File-Type Filtering (-FileTypeFilter, -IncludeExtensions, -ExcludeExtensions) & Magic-Byte Local LLM Guard ---
     Write-Host "`nRunning Test 7: File-Type Filtering & Local LLM Format Guard..." -ForegroundColor Cyan

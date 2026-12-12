@@ -23,17 +23,17 @@
     - Mode BaseNameToFullName:
         Converts/updates <BaseName>.xmp -> <FullName>.xmp (digiKam / darktable / Immich format).
 
-    Uses a single persistent ExifTool (-stay_open True) session for fast bulk processing and
-    supports -WhatIf simulation and -PassThru statistics.
+    Uses persistent ExifTool (-stay_open True) worker sessions (parallelized via RunspacePool up to
+    -ThrottleLimit) for fast bulk processing and supports -WhatIf simulation and -PassThru statistics.
 
 .EXAMPLE
     .\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures\2026\2026-11" -WhatIf
     Previews all XMP sidecar conversions/synchronizations without modifying any files.
 
 .EXAMPLE
-    .\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures" -Mode SyncBoth
-    Ensures every RAW file with an XMP sidecar has both <BaseName>.xmp and <FullName>.xmp in sync,
-    and embeds sidecar keywords into .dng files for ON1 Photo RAW.
+    .\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures" -Mode SyncBoth -ThrottleLimit 8
+    Ensures every RAW file with an XMP sidecar has both <BaseName>.xmp and <FullName>.xmp in sync
+    using up to 8 parallel workers, and embeds sidecar keywords into .dng files for ON1 Photo RAW.
 
 .EXAMPLE
     .\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures\2026\2026-11" -Mode FullNameToBaseName
@@ -58,6 +58,10 @@ param(
 
     [Parameter()]
     [switch]$RemoveSourceSidecar,
+
+    [Parameter()]
+    [ValidateRange(1, 64)]
+    [int]$ThrottleLimit = 8,
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -129,7 +133,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($DatabasePath)) {
     $DatabasePath = Get-NormalizedPath -Path $DatabasePath
 }
 
-Write-SorterLog -Message "Starting Sync-MediaXmpSidecars (Path='$resolvedPath', Mode=$Mode, EmbedDngFromSidecar=$EmbedDngFromSidecar, RemoveSourceSidecar=$RemoveSourceSidecar, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
+Write-SorterLog -Message "Starting Sync-MediaXmpSidecars (Path='$resolvedPath', Mode=$Mode, EmbedDngFromSidecar=$EmbedDngFromSidecar, RemoveSourceSidecar=$RemoveSourceSidecar, ThrottleLimit=$ThrottleLimit, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
 
 $sorterDb = if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath)) {
     Import-SorterDatabase -DbFilePath $DatabasePath -LogFile $LogPath
@@ -152,131 +156,518 @@ $stats = [ordered]@{
 }
 
 $dirsToRefresh = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-$exifSession   = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool
 
-try {
-    foreach ($rf in $rawFiles) {
+# Group RAW files by (DirectoryName, Stem) so files sharing the same <BaseName>.xmp
+# (e.g. photo.orf and photo.dng) are always processed sequentially by the same worker.
+$stemGroupMap = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[string]]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($rf in $rawFiles) {
+    $stemKey = $rf.DirectoryName + "|" + [System.IO.Path]::GetFileNameWithoutExtension($rf.Name)
+    $bucket = $null
+    if (-not $stemGroupMap.TryGetValue($stemKey, [ref]$bucket)) {
+        $bucket = [System.Collections.Generic.List[string]]::new()
+        $stemGroupMap.Add($stemKey, $bucket)
+    }
+    $bucket.Add($rf.FullName)
+}
+$workGroups = [System.Collections.Generic.List[string[]]]::new($stemGroupMap.Count)
+foreach ($bucket in $stemGroupMap.Values) {
+    $workGroups.Add($bucket.ToArray())
+}
+
+$confirmRequested = $PSBoundParameters.ContainsKey('Confirm') -and [bool]$PSBoundParameters['Confirm']
+$useParallel = ($ThrottleLimit -gt 1) -and ($workGroups.Count -gt 1) -and (-not $confirmRequested)
+
+if ($useParallel) {
+    $effectiveWorkers = [Math]::Min($ThrottleLimit, $workGroups.Count)
+    Write-Host "Syncing $($rawFiles.Count) RAW file(s) across $($workGroups.Count) group(s) in parallel (ThrottleLimit=$effectiveWorkers)..." -ForegroundColor Cyan
+
+    $workQueue       = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $logQueue        = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    $dngUpdatesQueue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new()
+    foreach ($grp in $workGroups) {
+        $workQueue.Enqueue($grp)
+    }
+
+    $sharedProgress = [hashtable]::Synchronized(@{
+        FilesDone             = 0
+        CopiedToBaseNameXmp   = 0
+        CopiedToFullNameXmp   = 0
+        MergedBothXmp         = 0
+        AlreadyInSync         = 0
+        DngEmbedded           = 0
+        SourceSidecarsRemoved = 0
+        Errors                = 0
+    })
+
+    $workerScript = {
+        param(
+            [string]$CommonModPath,
+            [string]$ExifToolBin,
+            [string]$SyncMode,
+            [bool]$EmbedDng,
+            [bool]$RemoveSrc,
+            [bool]$SkipDb,
+            [bool]$IsWhatIf,
+            [System.Collections.Concurrent.ConcurrentQueue[object]]$WorkQ,
+            [System.Collections.Concurrent.ConcurrentQueue[object]]$LogQ,
+            [System.Collections.Concurrent.ConcurrentQueue[object]]$DngQ,
+            [hashtable]$ProgressSync
+        )
+
+        Set-StrictMode -Version Latest
+        $ErrorActionPreference = "Stop"
+        . $CommonModPath
+
+        $exifSession = $null
+        $ensureExifSession = {
+            if ($null -eq $exifSession -or $null -eq $exifSession.Process -or $exifSession.Process.HasExited) {
+                if ($null -ne $exifSession) { Stop-ExifToolStayOpenSession -Session $exifSession }
+                $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBin
+            }
+            return $exifSession
+        }
+
         try {
-            $extLower = $rf.Extension.ToLowerInvariant()
-            $dir      = $rf.DirectoryName
-            $stem     = [System.IO.Path]::GetFileNameWithoutExtension($rf.Name)
-            $fullXmp  = Get-NormalizedPath -Path ($rf.FullName + ".xmp")
-            $stemXmp  = Get-NormalizedPath -Path (Join-Path -Path $dir -ChildPath ($stem + ".xmp"))
-            $hasFull  = Test-Path -LiteralPath $fullXmp -PathType Leaf
-            $hasStem  = Test-Path -LiteralPath $stemXmp -PathType Leaf
+            [object]$groupPaths = $null
+            while ($WorkQ.TryDequeue([ref]$groupPaths)) {
+                $dDone = 0; $dBase = 0; $dFull = 0; $dMerged = 0; $dInSync = 0; $dDng = 0; $dRemoved = 0; $dErr = 0
 
-            if (-not $hasFull -and -not $hasStem) { continue }
+                foreach ($filePath in @($groupPaths)) {
+                    $dDone++
+                    try {
+                        $extLower = [System.IO.Path]::GetExtension($filePath).ToLowerInvariant()
+                        $dir      = [System.IO.Path]::GetDirectoryName($filePath)
+                        $stem     = [System.IO.Path]::GetFileNameWithoutExtension($filePath)
+                        $fullXmp  = Get-NormalizedPath -Path ($filePath + ".xmp")
+                        $stemXmp  = Get-NormalizedPath -Path (Join-Path -Path $dir -ChildPath ($stem + ".xmp"))
+                        $hasFull  = Test-Path -LiteralPath $fullXmp -PathType Leaf
+                        $hasStem  = Test-Path -LiteralPath $stemXmp -PathType Leaf
 
-            # Special handling for .dng (ON1 Photo RAW / Adobe DNG expects embedded metadata inside .dng)
-            if ($extLower -eq ".dng") {
-                if (-not $EmbedDngFromSidecar) { continue }
-                $srcXmp = if ($hasStem) { $stemXmp } else { $fullXmp }
-                if ($PSCmdlet.ShouldProcess("$srcXmp -> $($rf.FullName)", "Embed sidecar XMP tags into DNG")) {
-                    $meta = Read-XmpTagLists -Session $exifSession -FilePath $srcXmp
-                    if ($meta.Subjects.Count -gt 0 -or $meta.HierarchicalSubject.Count -gt 0) {
-                        $dngArgs = [System.Collections.Generic.List[string]]::new()
-                        $dngArgs.Add("-charset"); $dngArgs.Add("filename=UTF8")
-                        $dngArgs.Add("-charset"); $dngArgs.Add("iptc=UTF8")
-                        $dngArgs.Add("-codedcharacterset=utf8")
-                        $dngArgs.Add("-overwrite_original")
-                        $dngArgs.Add("-XMP-dc:Subject=")
-                        $dngArgs.Add("-IPTC:Keywords=")
-                        $dngArgs.Add("-EXIF:XPKeywords=")
-                        $dngArgs.Add("-XMP-lr:HierarchicalSubject=")
-                        foreach ($s in $meta.Subjects) {
-                            $dngArgs.Add("-XMP-dc:Subject=$s")
-                            $dngArgs.Add("-IPTC:Keywords=$s")
-                        }
-                        foreach ($h in $meta.HierarchicalSubject) {
-                            $dngArgs.Add("-XMP-lr:HierarchicalSubject=$h")
-                        }
-                        if ($meta.Subjects.Count -gt 0) {
-                            $dngArgs.Add("-EXIF:XPKeywords=$($meta.Subjects -join ';')")
-                        }
-                        $dngArgs.Add($rf.FullName)
-                        [void](Invoke-ExifToolStayOpenCommand -Session $exifSession -Arguments $dngArgs.ToArray())
+                        if (-not $hasFull -and -not $hasStem) { continue }
 
-                        if (-not $NoDatabase) {
-                            $refreshed = Get-Item -LiteralPath $rf.FullName
-                            $newSha = (Get-FileHash -LiteralPath $refreshed.FullName -Algorithm SHA256).Hash
-                            [void](Set-DatabaseFileRecord -Database $sorterDb -FileItem $refreshed -ReferenceRoot $resolvedPath -Sha256 $newSha)
-                            [void]$dirsToRefresh.Add((Get-NormalizedPath -Path $refreshed.DirectoryName))
+                        # Special handling for .dng (ON1 Photo RAW / Adobe DNG expects embedded metadata inside .dng)
+                        if ($extLower -eq ".dng") {
+                            if (-not $EmbedDng) { continue }
+                            $srcXmp = if ($hasStem) { $stemXmp } else { $fullXmp }
+                            if (-not $IsWhatIf) {
+                                $sess = & $ensureExifSession
+                                $meta = Read-XmpTagLists -Session $sess -FilePath $srcXmp
+                                if ($meta.Subjects.Count -gt 0 -or $meta.HierarchicalSubject.Count -gt 0) {
+                                    $dngArgs = [System.Collections.Generic.List[string]]::new()
+                                    $dngArgs.Add("-charset"); $dngArgs.Add("filename=UTF8")
+                                    $dngArgs.Add("-charset"); $dngArgs.Add("iptc=UTF8")
+                                    $dngArgs.Add("-codedcharacterset=utf8")
+                                    $dngArgs.Add("-overwrite_original")
+                                    $dngArgs.Add("-XMP-dc:Subject=")
+                                    $dngArgs.Add("-IPTC:Keywords=")
+                                    $dngArgs.Add("-EXIF:XPKeywords=")
+                                    $dngArgs.Add("-XMP-lr:HierarchicalSubject=")
+                                    foreach ($s in $meta.Subjects) {
+                                        $dngArgs.Add("-XMP-dc:Subject=$s")
+                                        $dngArgs.Add("-IPTC:Keywords=$s")
+                                    }
+                                    foreach ($h in $meta.HierarchicalSubject) {
+                                        $dngArgs.Add("-XMP-lr:HierarchicalSubject=$h")
+                                    }
+                                    if ($meta.Subjects.Count -gt 0) {
+                                        $dngArgs.Add("-EXIF:XPKeywords=$($meta.Subjects -join ';')")
+                                    }
+                                    $dngArgs.Add($filePath)
+                                    [void](Invoke-ExifToolStayOpenCommand -Session $sess -Arguments $dngArgs.ToArray())
+
+                                    if (-not $SkipDb) {
+                                        $newSha = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash
+                                        $DngQ.Enqueue([PSCustomObject]@{
+                                            FilePath      = $filePath
+                                            Sha256        = $newSha
+                                            DirectoryName = $dir
+                                        })
+                                    }
+
+                                    $dDng++
+                                    $LogQ.Enqueue([PSCustomObject]@{
+                                        Level   = "TAGGED"
+                                        Message = "Embedded sidecar tags from '$srcXmp' into DNG '$filePath'."
+                                    })
+                                }
+                                if ($RemoveSrc) {
+                                    Remove-Item -LiteralPath $srcXmp -Force
+                                    $dRemoved++
+                                }
+                            }
+                            else {
+                                $LogQ.Enqueue([PSCustomObject]@{
+                                    Level   = "WHATIF"
+                                    Message = "WhatIf: Would embed sidecar tags from '$srcXmp' into DNG '$filePath'."
+                                })
+                            }
+                            continue
                         }
 
-                        $stats.DngEmbedded++
-                        Write-SorterLog -Message "Embedded sidecar tags from '$srcXmp' into DNG '$($rf.FullName)'." -Level "TAGGED" -LogFile $LogPath
+                        # Native RAW sidecar conversion / synchronization
+                        if ($SyncMode -eq "FullNameToBaseName") {
+                            if ($hasFull) {
+                                if (-not $IsWhatIf) {
+                                    Copy-Item -LiteralPath $fullXmp -Destination $stemXmp -Force
+                                    $dBase++
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "COPIED"; Message = "Copied '$fullXmp' -> '$stemXmp' (ON1/Lightroom format)" })
+                                    if ($RemoveSrc) {
+                                        Remove-Item -LiteralPath $fullXmp -Force
+                                        $dRemoved++
+                                    }
+                                }
+                                else {
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "WHATIF"; Message = "WhatIf: Would copy '$fullXmp' -> '$stemXmp'." })
+                                }
+                            }
+                        }
+                        elseif ($SyncMode -eq "BaseNameToFullName") {
+                            if ($hasStem) {
+                                if (-not $IsWhatIf) {
+                                    Copy-Item -LiteralPath $stemXmp -Destination $fullXmp -Force
+                                    $dFull++
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "COPIED"; Message = "Copied '$stemXmp' -> '$fullXmp' (digiKam/Immich format)" })
+                                    if ($RemoveSrc) {
+                                        Remove-Item -LiteralPath $stemXmp -Force
+                                        $dRemoved++
+                                    }
+                                }
+                                else {
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "WHATIF"; Message = "WhatIf: Would copy '$stemXmp' -> '$fullXmp'." })
+                                }
+                            }
+                        }
+                        else {
+                            # Mode = SyncBoth
+                            if ($hasFull -and -not $hasStem) {
+                                if (-not $IsWhatIf) {
+                                    Copy-Item -LiteralPath $fullXmp -Destination $stemXmp -Force
+                                    $dBase++
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "COPIED"; Message = "Copied '$fullXmp' -> '$stemXmp'" })
+                                }
+                                else {
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "WHATIF"; Message = "WhatIf: Would copy '$fullXmp' -> '$stemXmp'." })
+                                }
+                            }
+                            elseif ($hasStem -and -not $hasFull) {
+                                if (-not $IsWhatIf) {
+                                    Copy-Item -LiteralPath $stemXmp -Destination $fullXmp -Force
+                                    $dFull++
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "COPIED"; Message = "Copied '$stemXmp' -> '$fullXmp'" })
+                                }
+                                else {
+                                    $LogQ.Enqueue([PSCustomObject]@{ Level = "WHATIF"; Message = "WhatIf: Would copy '$stemXmp' -> '$fullXmp'." })
+                                }
+                            }
+                            else {
+                                # Both exist: merge Subject & HierarchicalSubject union and write to both if they differ
+                                $sess  = & $ensureExifSession
+                                $mFull = Read-XmpTagLists -Session $sess -FilePath $fullXmp
+                                $mStem = Read-XmpTagLists -Session $sess -FilePath $stemXmp
+
+                                $mergedSubj = [System.Collections.Generic.List[string]]::new()
+                                $seenSubj   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                                foreach ($s in (@($mStem.Subjects) + @($mFull.Subjects))) {
+                                    if ($seenSubj.Add($s)) { $mergedSubj.Add($s) }
+                                }
+
+                                $mergedHier = [System.Collections.Generic.List[string]]::new()
+                                $seenHier   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                                foreach ($h in (@($mStem.HierarchicalSubject) + @($mFull.HierarchicalSubject))) {
+                                    if ($seenHier.Add($h)) { $mergedHier.Add($h) }
+                                }
+
+                                $sameSubj = ($mFull.Subjects.Count -eq $mergedSubj.Count) -and ($mStem.Subjects.Count -eq $mergedSubj.Count)
+                                $sameHier = ($mFull.HierarchicalSubject.Count -eq $mergedHier.Count) -and ($mStem.HierarchicalSubject.Count -eq $mergedHier.Count)
+
+                                if ($sameSubj -and $sameHier) {
+                                    $dInSync++
+                                    continue
+                                }
+
+                                if (-not $IsWhatIf) {
+                                    Write-MergedTagsToXmp -Session $sess -TargetXmpPath $stemXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
+                                    Write-MergedTagsToXmp -Session $sess -TargetXmpPath $fullXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
+                                    $dMerged++
+                                    $LogQ.Enqueue([PSCustomObject]@{
+                                        Level   = "TAGGED"
+                                        Message = "Merged tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)."
+                                    })
+                                }
+                                else {
+                                    $LogQ.Enqueue([PSCustomObject]@{
+                                        Level   = "WHATIF"
+                                        Message = "WhatIf: Would merge tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)."
+                                    })
+                                }
+                            }
+                        }
                     }
-                    if ($RemoveSourceSidecar) {
-                        Remove-Item -LiteralPath $srcXmp -Force
-                        $stats.SourceSidecarsRemoved++
+                    catch {
+                        $dErr++
+                        $LogQ.Enqueue([PSCustomObject]@{
+                            Level   = "ERROR"
+                            Message = "Error syncing XMP for '$filePath': $($_.Exception.Message)"
+                        })
+                        if ($null -ne $exifSession -and ($null -eq $exifSession.Process -or $exifSession.Process.HasExited -or $_.Exception.Message -match 'ExifTool stay_open')) {
+                            Stop-ExifToolStayOpenSession -Session $exifSession
+                            $exifSession = $null
+                        }
                     }
                 }
-                else {
-                    Write-SorterLog -Message "WhatIf: Would embed sidecar tags from '$srcXmp' into DNG '$($rf.FullName)'." -Level "WHATIF" -LogFile $LogPath
+
+                [System.Threading.Monitor]::Enter($ProgressSync.SyncRoot)
+                try {
+                    $ProgressSync["FilesDone"]             = [int]$ProgressSync["FilesDone"] + $dDone
+                    $ProgressSync["CopiedToBaseNameXmp"]   = [int]$ProgressSync["CopiedToBaseNameXmp"] + $dBase
+                    $ProgressSync["CopiedToFullNameXmp"]   = [int]$ProgressSync["CopiedToFullNameXmp"] + $dFull
+                    $ProgressSync["MergedBothXmp"]         = [int]$ProgressSync["MergedBothXmp"] + $dMerged
+                    $ProgressSync["AlreadyInSync"]         = [int]$ProgressSync["AlreadyInSync"] + $dInSync
+                    $ProgressSync["DngEmbedded"]           = [int]$ProgressSync["DngEmbedded"] + $dDng
+                    $ProgressSync["SourceSidecarsRemoved"] = [int]$ProgressSync["SourceSidecarsRemoved"] + $dRemoved
+                    $ProgressSync["Errors"]                = [int]$ProgressSync["Errors"] + $dErr
                 }
-                continue
-            }
-
-            # Native RAW sidecar conversion / synchronization
-            if ($Mode -eq "FullNameToBaseName") {
-                if ($hasFull) { Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $RemoveSourceSidecar -Note "(ON1/Lightroom format)" }
-            }
-            elseif ($Mode -eq "BaseNameToFullName") {
-                if ($hasStem) { Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $RemoveSourceSidecar -Note "(digiKam/Immich format)" }
-            }
-            else {
-                # Mode = SyncBoth
-                if ($hasFull -and -not $hasStem) {
-                    Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $false
-                }
-                elseif ($hasStem -and -not $hasFull) {
-                    Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $false
-                }
-                else {
-                    # Both exist: merge Subject & HierarchicalSubject union and write to both if they differ
-                    $mFull = Read-XmpTagLists -Session $exifSession -FilePath $fullXmp
-                    $mStem = Read-XmpTagLists -Session $exifSession -FilePath $stemXmp
-
-                    $mergedSubj = [System.Collections.Generic.List[string]]::new()
-                    $seenSubj   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                    foreach ($s in (@($mStem.Subjects) + @($mFull.Subjects))) {
-                        if ($seenSubj.Add($s)) { $mergedSubj.Add($s) }
-                    }
-
-                    $mergedHier = [System.Collections.Generic.List[string]]::new()
-                    $seenHier   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-                    foreach ($h in (@($mStem.HierarchicalSubject) + @($mFull.HierarchicalSubject))) {
-                        if ($seenHier.Add($h)) { $mergedHier.Add($h) }
-                    }
-
-                    $sameSubj = ($mFull.Subjects.Count -eq $mergedSubj.Count) -and ($mStem.Subjects.Count -eq $mergedSubj.Count)
-                    $sameHier = ($mFull.HierarchicalSubject.Count -eq $mergedHier.Count) -and ($mStem.HierarchicalSubject.Count -eq $mergedHier.Count)
-
-                    if ($sameSubj -and $sameHier) {
-                        $stats.AlreadyInSync++
-                        continue
-                    }
-
-                    if ($PSCmdlet.ShouldProcess("$stemXmp <-> $fullXmp", "Merge tags across both XMP sidecars")) {
-                        Write-MergedTagsToXmp -Session $exifSession -TargetXmpPath $stemXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
-                        Write-MergedTagsToXmp -Session $exifSession -TargetXmpPath $fullXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
-                        $stats.MergedBothXmp++
-                        Write-SorterLog -Message "Merged tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)." -Level "TAGGED" -LogFile $LogPath
-                    }
-                    else {
-                        Write-SorterLog -Message "WhatIf: Would merge tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)." -Level "WHATIF" -LogFile $LogPath
-                    }
+                finally {
+                    [System.Threading.Monitor]::Exit($ProgressSync.SyncRoot)
                 }
             }
         }
-        catch {
-            $stats.Errors++
-            Write-SorterLog -Message "Error syncing XMP for '$($rf.FullName)': $($_.Exception.Message)" -Level "ERROR" -LogFile $LogPath
+        finally {
+            Stop-ExifToolStayOpenSession -Session $exifSession
+        }
+    }
+
+    $pool = [runspacefactory]::CreateRunspacePool(1, $effectiveWorkers)
+    $pool.Open()
+    $jobs = [System.Collections.Generic.List[object]]::new()
+
+    try {
+        for ($w = 0; $w -lt $effectiveWorkers; $w++) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            [void]$ps.AddScript($workerScript).
+                AddArgument($commonModulePath).
+                AddArgument($resolvedExifTool).
+                AddArgument($Mode).
+                AddArgument([bool]$EmbedDngFromSidecar).
+                AddArgument([bool]$RemoveSourceSidecar).
+                AddArgument([bool]$NoDatabase).
+                AddArgument([bool]$WhatIfPreference).
+                AddArgument($workQueue).
+                AddArgument($logQueue).
+                AddArgument($dngUpdatesQueue).
+                AddArgument($sharedProgress)
+            $jobs.Add([PSCustomObject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Done = $false })
+        }
+
+        $totalFiles = $rawFiles.Count
+        while ($true) {
+            $runningCount = 0
+            foreach ($j in $jobs) {
+                if (-not $j.Done) {
+                    if ($j.Handle.IsCompleted) {
+                        $j.Done = $true
+                        try {
+                            [void]$j.PowerShell.EndInvoke($j.Handle)
+                        }
+                        catch {
+                            $logQueue.Enqueue([PSCustomObject]@{
+                                Level   = "ERROR"
+                                Message = "XMP sync worker terminated with error: $($_.Exception.Message)"
+                            })
+                            [System.Threading.Monitor]::Enter($sharedProgress.SyncRoot)
+                            try { $sharedProgress["Errors"] = [int]$sharedProgress["Errors"] + 1 }
+                            finally { [System.Threading.Monitor]::Exit($sharedProgress.SyncRoot) }
+                        }
+                        finally {
+                            $j.PowerShell.Dispose()
+                        }
+                    }
+                    else {
+                        $runningCount++
+                    }
+                }
+            }
+
+            [object]$logEntry = $null
+            while ($logQueue.TryDequeue([ref]$logEntry)) {
+                Write-SorterLog -Message $logEntry.Message -Level $logEntry.Level -LogFile $LogPath
+            }
+
+            if ($totalFiles -gt 0) {
+                $done = [int]$sharedProgress["FilesDone"]
+                $pct  = [Math]::Min(100, [int][Math]::Floor(($done * 100.0) / $totalFiles))
+                Write-Progress -Id 43 -Activity "Syncing XMP sidecars (ThrottleLimit=$effectiveWorkers)" -Status "$done / $totalFiles RAW files (active workers: $runningCount)" -PercentComplete $pct
+            }
+
+            if ($runningCount -eq 0) { break }
+            Start-Sleep -Milliseconds 150
+        }
+    }
+    finally {
+        foreach ($j in $jobs) {
+            if (-not $j.Done) {
+                try { $j.PowerShell.Stop() } catch {}
+                try { $j.PowerShell.Dispose() } catch {}
+            }
+        }
+        try { $pool.Close() } catch {}
+        try { $pool.Dispose() } catch {}
+        Write-Progress -Id 43 -Activity "Syncing XMP sidecars" -Completed
+    }
+
+    # Drain any remaining log entries
+    [object]$logEntry = $null
+    while ($logQueue.TryDequeue([ref]$logEntry)) {
+        Write-SorterLog -Message $logEntry.Message -Level $logEntry.Level -LogFile $LogPath
+    }
+
+    # Copy aggregated counters into $stats
+    $stats.CopiedToBaseNameXmp   = [int]$sharedProgress["CopiedToBaseNameXmp"]
+    $stats.CopiedToFullNameXmp   = [int]$sharedProgress["CopiedToFullNameXmp"]
+    $stats.MergedBothXmp         = [int]$sharedProgress["MergedBothXmp"]
+    $stats.AlreadyInSync         = [int]$sharedProgress["AlreadyInSync"]
+    $stats.DngEmbedded           = [int]$sharedProgress["DngEmbedded"]
+    $stats.SourceSidecarsRemoved = [int]$sharedProgress["SourceSidecarsRemoved"]
+    $stats.Errors                = [int]$sharedProgress["Errors"]
+
+    # Apply DNG database updates safely on the main thread
+    if (-not $NoDatabase) {
+        [object]$dngUpdate = $null
+        while ($dngUpdatesQueue.TryDequeue([ref]$dngUpdate)) {
+            $refreshed = Get-Item -LiteralPath $dngUpdate.FilePath
+            [void](Set-DatabaseFileRecord -Database $sorterDb -FileItem $refreshed -ReferenceRoot $resolvedPath -Sha256 $dngUpdate.Sha256)
+            [void]$dirsToRefresh.Add((Get-NormalizedPath -Path $refreshed.DirectoryName))
         }
     }
 }
-finally {
-    Stop-ExifToolStayOpenSession -Session $exifSession
+else {
+    $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool
+
+    try {
+        foreach ($rf in $rawFiles) {
+            try {
+                $extLower = $rf.Extension.ToLowerInvariant()
+                $dir      = $rf.DirectoryName
+                $stem     = [System.IO.Path]::GetFileNameWithoutExtension($rf.Name)
+                $fullXmp  = Get-NormalizedPath -Path ($rf.FullName + ".xmp")
+                $stemXmp  = Get-NormalizedPath -Path (Join-Path -Path $dir -ChildPath ($stem + ".xmp"))
+                $hasFull  = Test-Path -LiteralPath $fullXmp -PathType Leaf
+                $hasStem  = Test-Path -LiteralPath $stemXmp -PathType Leaf
+
+                if (-not $hasFull -and -not $hasStem) { continue }
+
+                # Special handling for .dng (ON1 Photo RAW / Adobe DNG expects embedded metadata inside .dng)
+                if ($extLower -eq ".dng") {
+                    if (-not $EmbedDngFromSidecar) { continue }
+                    $srcXmp = if ($hasStem) { $stemXmp } else { $fullXmp }
+                    if ($PSCmdlet.ShouldProcess("$srcXmp -> $($rf.FullName)", "Embed sidecar XMP tags into DNG")) {
+                        $meta = Read-XmpTagLists -Session $exifSession -FilePath $srcXmp
+                        if ($meta.Subjects.Count -gt 0 -or $meta.HierarchicalSubject.Count -gt 0) {
+                            $dngArgs = [System.Collections.Generic.List[string]]::new()
+                            $dngArgs.Add("-charset"); $dngArgs.Add("filename=UTF8")
+                            $dngArgs.Add("-charset"); $dngArgs.Add("iptc=UTF8")
+                            $dngArgs.Add("-codedcharacterset=utf8")
+                            $dngArgs.Add("-overwrite_original")
+                            $dngArgs.Add("-XMP-dc:Subject=")
+                            $dngArgs.Add("-IPTC:Keywords=")
+                            $dngArgs.Add("-EXIF:XPKeywords=")
+                            $dngArgs.Add("-XMP-lr:HierarchicalSubject=")
+                            foreach ($s in $meta.Subjects) {
+                                $dngArgs.Add("-XMP-dc:Subject=$s")
+                                $dngArgs.Add("-IPTC:Keywords=$s")
+                            }
+                            foreach ($h in $meta.HierarchicalSubject) {
+                                $dngArgs.Add("-XMP-lr:HierarchicalSubject=$h")
+                            }
+                            if ($meta.Subjects.Count -gt 0) {
+                                $dngArgs.Add("-EXIF:XPKeywords=$($meta.Subjects -join ';')")
+                            }
+                            $dngArgs.Add($rf.FullName)
+                            [void](Invoke-ExifToolStayOpenCommand -Session $exifSession -Arguments $dngArgs.ToArray())
+
+                            if (-not $NoDatabase) {
+                                $refreshed = Get-Item -LiteralPath $rf.FullName
+                                $newSha = (Get-FileHash -LiteralPath $refreshed.FullName -Algorithm SHA256).Hash
+                                [void](Set-DatabaseFileRecord -Database $sorterDb -FileItem $refreshed -ReferenceRoot $resolvedPath -Sha256 $newSha)
+                                [void]$dirsToRefresh.Add((Get-NormalizedPath -Path $refreshed.DirectoryName))
+                            }
+
+                            $stats.DngEmbedded++
+                            Write-SorterLog -Message "Embedded sidecar tags from '$srcXmp' into DNG '$($rf.FullName)'." -Level "TAGGED" -LogFile $LogPath
+                        }
+                        if ($RemoveSourceSidecar) {
+                            Remove-Item -LiteralPath $srcXmp -Force
+                            $stats.SourceSidecarsRemoved++
+                        }
+                    }
+                    else {
+                        Write-SorterLog -Message "WhatIf: Would embed sidecar tags from '$srcXmp' into DNG '$($rf.FullName)'." -Level "WHATIF" -LogFile $LogPath
+                    }
+                    continue
+                }
+
+                # Native RAW sidecar conversion / synchronization
+                if ($Mode -eq "FullNameToBaseName") {
+                    if ($hasFull) { Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $RemoveSourceSidecar -Note "(ON1/Lightroom format)" }
+                }
+                elseif ($Mode -eq "BaseNameToFullName") {
+                    if ($hasStem) { Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $RemoveSourceSidecar -Note "(digiKam/Immich format)" }
+                }
+                else {
+                    # Mode = SyncBoth
+                    if ($hasFull -and -not $hasStem) {
+                        Copy-SyncSidecar -From $fullXmp -To $stemXmp -StatKey "CopiedToBaseNameXmp" -Remove $false
+                    }
+                    elseif ($hasStem -and -not $hasFull) {
+                        Copy-SyncSidecar -From $stemXmp -To $fullXmp -StatKey "CopiedToFullNameXmp" -Remove $false
+                    }
+                    else {
+                        # Both exist: merge Subject & HierarchicalSubject union and write to both if they differ
+                        $mFull = Read-XmpTagLists -Session $exifSession -FilePath $fullXmp
+                        $mStem = Read-XmpTagLists -Session $exifSession -FilePath $stemXmp
+
+                        $mergedSubj = [System.Collections.Generic.List[string]]::new()
+                        $seenSubj   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        foreach ($s in (@($mStem.Subjects) + @($mFull.Subjects))) {
+                            if ($seenSubj.Add($s)) { $mergedSubj.Add($s) }
+                        }
+
+                        $mergedHier = [System.Collections.Generic.List[string]]::new()
+                        $seenHier   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                        foreach ($h in (@($mStem.HierarchicalSubject) + @($mFull.HierarchicalSubject))) {
+                            if ($seenHier.Add($h)) { $mergedHier.Add($h) }
+                        }
+
+                        $sameSubj = ($mFull.Subjects.Count -eq $mergedSubj.Count) -and ($mStem.Subjects.Count -eq $mergedSubj.Count)
+                        $sameHier = ($mFull.HierarchicalSubject.Count -eq $mergedHier.Count) -and ($mStem.HierarchicalSubject.Count -eq $mergedHier.Count)
+
+                        if ($sameSubj -and $sameHier) {
+                            $stats.AlreadyInSync++
+                            continue
+                        }
+
+                        if ($PSCmdlet.ShouldProcess("$stemXmp <-> $fullXmp", "Merge tags across both XMP sidecars")) {
+                            Write-MergedTagsToXmp -Session $exifSession -TargetXmpPath $stemXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
+                            Write-MergedTagsToXmp -Session $exifSession -TargetXmpPath $fullXmp -Subjects $mergedSubj.ToArray() -HierarchicalSubject $mergedHier.ToArray()
+                            $stats.MergedBothXmp++
+                            Write-SorterLog -Message "Merged tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)." -Level "TAGGED" -LogFile $LogPath
+                        }
+                        else {
+                            Write-SorterLog -Message "WhatIf: Would merge tags across '$stemXmp' <-> '$fullXmp' ($($mergedSubj.Count) tags)." -Level "WHATIF" -LogFile $LogPath
+                        }
+                    }
+                }
+            }
+            catch {
+                $stats.Errors++
+                Write-SorterLog -Message "Error syncing XMP for '$($rf.FullName)': $($_.Exception.Message)" -Level "ERROR" -LogFile $LogPath
+            }
+        }
+    }
+    finally {
+        Stop-ExifToolStayOpenSession -Session $exifSession
+    }
 }
 
 if (-not $WhatIfPreference -and -not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath) -and $dirsToRefresh.Count -gt 0) {
