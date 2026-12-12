@@ -116,7 +116,7 @@ function New-DefaultTuiConfig {
                 Mode                = "SyncBoth"
                 EmbedDngFromSidecar = $true
                 RemoveSourceSidecar = $false
-                ThrottleLimit       = 8
+                ThrottleLimit       = 4
             }
         }
     }
