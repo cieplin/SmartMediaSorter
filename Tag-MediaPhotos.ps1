@@ -249,36 +249,96 @@ $getCandidateSidecars = {
     return @(($fileItem.FullName + ".xmp"))
 }
 
-$pathsToReadTags = [System.Collections.Generic.List[string]]::new()
-$seenReadPaths   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$pathsToReadTags   = [System.Collections.Generic.List[string]]::new()
+$seenReadPaths     = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$cachedUnitIndices = [System.Collections.Generic.HashSet[int]]::new()
+$canUseDbCache     = (-not $ForceRetag -and -not $NoDatabase -and $ExistingTagMode -ne "Overwrite")
+$nowSeedUtc        = [datetime]::UtcNow.ToString("o")
+
+$uIdx = 0
 foreach ($unit in $photoUnits) {
-    foreach ($mf in (@($unit.RasterFiles) + @($unit.RawFiles))) {
+    $uIdx++
+    $allUnitFiles = @($unit.RasterFiles) + @($unit.RawFiles)
+
+    if ($canUseDbCache) {
+        $allCached = $true
+        $cachedTagLists = [System.Collections.Generic.List[object]]::new()
+        foreach ($uf in $allUnitFiles) {
+            $normUf = Get-NormalizedPath -Path $uf.FullName
+            $rec = if ($sorterDb["DestinationFiles"].ContainsKey($normUf)) { $sorterDb["DestinationFiles"][$normUf] }
+                   elseif ($sorterDb["SourceFiles"].ContainsKey($normUf))  { $sorterDb["SourceFiles"][$normUf] } else { $null }
+            $isFileCached = (
+                $null -ne $rec -and $rec.ContainsKey("Length") -and $rec["Length"] -eq $uf.Length -and
+                $rec.ContainsKey("LastWriteTimeUtcTicks") -and $rec["LastWriteTimeUtcTicks"] -eq $uf.LastWriteTimeUtc.Ticks -and
+                $rec.ContainsKey("TaggedAtUtc") -and -not [string]::IsNullOrWhiteSpace([string]$rec["TaggedAtUtc"])
+            )
+            $extL = $uf.Extension.ToLowerInvariant()
+            if ($isFileCached -and ($extL -in $script:RawExtensions) -and $extL -ne ".dng" -and $RawWriteMode -eq "SidecarXmp") {
+                foreach ($exXmp in @(Resolve-RawSidecarXmpPaths -RawFilePath $uf.FullName -NamingMode $RawSidecarNaming)) {
+                    if (-not [System.IO.File]::Exists($exXmp)) { $isFileCached = $false; break }
+                }
+            }
+            if (-not $isFileCached) { $allCached = $false; break }
+            if ($rec.ContainsKey("Tags") -and $null -ne $rec["Tags"]) { $cachedTagLists.Add($rec["Tags"]) }
+        }
+        if ($allCached) {
+            [void]$cachedUnitIndices.Add($uIdx)
+            foreach ($tl in $cachedTagLists) {
+                foreach ($ct in $tl) {
+                    $sTag = [string]$ct
+                    if (-not [string]::IsNullOrWhiteSpace($sTag) -and -not $tagDictionary["Tags"].ContainsKey($sTag) -and -not (Test-IsTagProtectedOrForbiddenForAi -TagValue $sTag -Dictionary $tagDictionary)) {
+                        $tagDictionary["Tags"][$sTag] = @{ Count = 1; LastUsedUtc = $nowSeedUtc }
+                    }
+                }
+            }
+            continue
+        }
+    }
+
+    foreach ($mf in $allUnitFiles) {
         $norm = Get-NormalizedPath -Path $mf.FullName
         if ($seenReadPaths.Add($norm)) { $pathsToReadTags.Add($norm) }
-        foreach ($candXmp in (& $getCandidateSidecars $mf $unit.BaseName)) {
-            $normXmp = Get-NormalizedPath -Path $candXmp
-            if ((Test-Path -LiteralPath $normXmp -PathType Leaf) -and $seenReadPaths.Add($normXmp)) { $pathsToReadTags.Add($normXmp) }
+        $isRawMf = ($mf.Extension.ToLowerInvariant() -in $script:RawExtensions)
+        $cand1 = Get-NormalizedPath -Path ($mf.FullName + ".xmp")
+        if ([System.IO.File]::Exists($cand1) -and $seenReadPaths.Add($cand1)) { $pathsToReadTags.Add($cand1) }
+        if ($isRawMf) {
+            $cand2 = Get-NormalizedPath -Path (Join-Path -Path $mf.DirectoryName -ChildPath ($unit.BaseName + ".xmp"))
+            if ([System.IO.File]::Exists($cand2) -and $seenReadPaths.Add($cand2)) { $pathsToReadTags.Add($cand2) }
         }
     }
 }
 
-Write-Host "[3/4] Reading existing photo/XMP tags via ExifTool ($($pathsToReadTags.Count) files)..." -ForegroundColor Cyan
-$existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray() -ShowProgress $true -ProgressActivity "[3/4] Reading existing photo/XMP tags" -LogFile $LogPath
-Write-Host "[3/4] Loaded existing metadata for $($existingTagMap.Count) file(s)." -ForegroundColor Green
+$existingTagMap = @{}
+if ($pathsToReadTags.Count -gt 0) {
+    $cacheNote = if ($cachedUnitIndices.Count -gt 0) { "; skipped $($cachedUnitIndices.Count) cached unit(s)" } else { "" }
+    Write-Host "[3/4] Reading existing photo/XMP tags via ExifTool ($($pathsToReadTags.Count) files$cacheNote)..." -ForegroundColor Cyan
+    $existingTagMap = Get-BatchExistingPhotoTags -ExifToolBinary $resolvedExifTool -TargetPaths $pathsToReadTags.ToArray() -ShowProgress $true -ProgressActivity "[3/4] Reading existing photo/XMP tags" -LogFile $LogPath
+    Write-Host "[3/4] Loaded existing metadata for $($existingTagMap.Count) file(s)." -ForegroundColor Green
 
-foreach ($entry in $existingTagMap.Values) {
-    foreach ($pn in $entry.DetectedPeopleNames) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
-    foreach ($pf in $entry.ProtectedFlatTags)   { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pf }
-    foreach ($ph in $entry.ProtectedHierarchicalTags) {
-        foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $ph)) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
-    }
-}
-foreach ($entry in $existingTagMap.Values) {
-    foreach ($t in $entry.NormalTags) {
-        if (-not (Test-IsTagProtectedOrForbiddenForAi -TagValue $t -Dictionary $tagDictionary) -and -not $tagDictionary["Tags"].ContainsKey($t)) {
-            $tagDictionary["Tags"][$t] = @{ Count = 1; LastUsedUtc = [datetime]::UtcNow.ToString("o") }
+    foreach ($entry in $existingTagMap.Values) {
+        if ($entry.DetectedPeopleNames.Count -gt 0) {
+            foreach ($pn in $entry.DetectedPeopleNames) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
+        }
+        if ($entry.ProtectedFlatTags.Count -gt 0) {
+            foreach ($pf in $entry.ProtectedFlatTags)   { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pf }
+        }
+        if ($entry.ProtectedHierarchicalTags.Count -gt 0) {
+            foreach ($ph in $entry.ProtectedHierarchicalTags) {
+                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $ph)) { Register-ProtectedPeopleTag -Dictionary $tagDictionary -TagValue $pn }
+            }
         }
     }
+    foreach ($entry in $existingTagMap.Values) {
+        if ($entry.NormalTags.Count -eq 0) { continue }
+        foreach ($t in $entry.NormalTags) {
+            if (-not $tagDictionary["Tags"].ContainsKey($t) -and -not (Test-IsTagProtectedOrForbiddenForAi -TagValue $t -Dictionary $tagDictionary)) {
+                $tagDictionary["Tags"][$t] = @{ Count = 1; LastUsedUtc = $nowSeedUtc }
+            }
+        }
+    }
+}
+else {
+    Write-Host "[3/4] All $($photoUnits.Count) photo unit(s) already cached; skipped ExifTool metadata scan." -ForegroundColor Green
 }
 
 $dirsToRefresh = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -309,29 +369,8 @@ try {
             Write-Progress -Id 43 -Activity "[4/4] Tagging photos" -Status "$unitIdx/$totalUnits ($pct%) | Cloud=$($stats.TaggedViaCloud) GPU=$($stats.TaggedViaLocalGpu) NAS=$($stats.TaggedViaNasFallback) Cache=$($stats.CacheHits) Skip=$($stats.SkippedAlreadyTagged) Corrupt=$($stats.SkippedUnsupportedFormat)" -PercentComplete $pct
         }
         try {
+            if ($cachedUnitIndices.Contains($unitIdx)) { $stats.CacheHits++; continue }
             $allUnitFiles = @($unit.RasterFiles) + @($unit.RawFiles)
-
-            if (-not $ForceRetag -and -not $NoDatabase -and $ExistingTagMode -ne "Overwrite") {
-                $allCached = $true
-                foreach ($uf in $allUnitFiles) {
-                    $normUf = Get-NormalizedPath -Path $uf.FullName
-                    $rec = if ($sorterDb["DestinationFiles"].ContainsKey($normUf)) { $sorterDb["DestinationFiles"][$normUf] }
-                           elseif ($sorterDb["SourceFiles"].ContainsKey($normUf))  { $sorterDb["SourceFiles"][$normUf] } else { $null }
-                    $isFileCached = (
-                        $null -ne $rec -and $rec.ContainsKey("Length") -and $rec["Length"] -eq $uf.Length -and
-                        $rec.ContainsKey("LastWriteTimeUtcTicks") -and $rec["LastWriteTimeUtcTicks"] -eq $uf.LastWriteTimeUtc.Ticks -and
-                        $rec.ContainsKey("TaggedAtUtc") -and -not [string]::IsNullOrWhiteSpace([string]$rec["TaggedAtUtc"])
-                    )
-                    $extL = $uf.Extension.ToLowerInvariant()
-                    if ($isFileCached -and ($extL -in $script:RawExtensions) -and $extL -ne ".dng" -and $RawWriteMode -eq "SidecarXmp") {
-                        foreach ($exXmp in @(Resolve-RawSidecarXmpPaths -RawFilePath $uf.FullName -NamingMode $RawSidecarNaming)) {
-                            if (-not (Test-Path -LiteralPath $exXmp -PathType Leaf)) { $isFileCached = $false; break }
-                        }
-                    }
-                    if (-not $isFileCached) { $allCached = $false; break }
-                }
-                if ($allCached) { $stats.CacheHits++; continue }
-            }
 
             $unitExistingTags  = [System.Collections.Generic.List[string]]::new()
             $seenUnitTags      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
