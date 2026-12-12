@@ -61,10 +61,10 @@ param(
 
     [Parameter()]
     [ValidateRange(1, 64)]
-    [int]$ThrottleLimit = [Math]::Clamp([Environment]::ProcessorCount / 2, 1, 4),
+    [int]$ThrottleLimit = 8,
 
     [Parameter()]
-    [ValidateRange(10, 100000)]
+    [ValidateRange(1, 100000)]
     [int]$ExifToolRecycleAfter = 200,
 
     [Parameter()]
@@ -223,13 +223,14 @@ if ($useParallel) {
         $ErrorActionPreference = "Stop"
         . $CommonModPath
 
-        $exifSession = $null
+        $exifState = @{ Session = $null }
         $ensureExifSession = {
-            if ($null -eq $exifSession -or $null -eq $exifSession.Process -or $exifSession.Process.HasExited -or $exifSession.CommandSeq -ge $RecycleAfter) {
-                if ($null -ne $exifSession) { Stop-ExifToolStayOpenSession -Session $exifSession }
-                $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBin
+            $cur = $exifState.Session
+            if ($null -eq $cur -or $null -eq $cur.Process -or $cur.Process.HasExited -or $cur.CommandSeq -ge $RecycleAfter) {
+                if ($null -ne $cur) { Stop-ExifToolStayOpenSession -Session $cur }
+                $exifState.Session = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBin
             }
-            return $exifSession
+            return $exifState.Session
         }
 
         try {
@@ -414,9 +415,10 @@ if ($useParallel) {
                             Level   = "ERROR"
                             Message = "Error syncing XMP for '$filePath': $($_.Exception.Message)"
                         })
-                        if ($null -ne $exifSession -and ($null -eq $exifSession.Process -or $exifSession.Process.HasExited -or $_.Exception.Message -match 'ExifTool stay_open')) {
-                            Stop-ExifToolStayOpenSession -Session $exifSession
-                            $exifSession = $null
+                        $curSess = $exifState.Session
+                        if ($null -ne $curSess -and ($null -eq $curSess.Process -or $curSess.Process.HasExited -or $_.Exception.Message -match 'ExifTool stay_open')) {
+                            Stop-ExifToolStayOpenSession -Session $curSess
+                            $exifState.Session = $null
                         }
                     }
                 }
@@ -438,7 +440,8 @@ if ($useParallel) {
             }
         }
         finally {
-            Stop-ExifToolStayOpenSession -Session $exifSession
+            Stop-ExifToolStayOpenSession -Session $exifState.Session
+            $exifState.Session = $null
         }
     }
 
