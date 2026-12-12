@@ -116,6 +116,7 @@ function New-DefaultTuiConfig {
                 Mode                = "SyncBoth"
                 EmbedDngFromSidecar = $true
                 RemoveSourceSidecar = $false
+                ThrottleLimit       = 8
             }
         }
     }
@@ -441,6 +442,7 @@ function Get-TuiToolSplat {
             $p["Path"] = Resolve-TuiEffectiveTargetPath -Config $Config -ToolOptions $o
             $p["Mode"] = [string]$o.Mode
             $p["EmbedDngFromSidecar"] = [bool]$o.EmbedDngFromSidecar
+            $p["ThrottleLimit"] = [int]$o.ThrottleLimit
             if ($o.RemoveSourceSidecar) { $p["RemoveSourceSidecar"] = [switch]::new($true) }
         }
         default { throw "Unknown TUI ToolId: '$ToolId'" }

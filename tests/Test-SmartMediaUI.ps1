@@ -76,6 +76,11 @@ try {
     $taggerPreview = Format-TuiCommandPreview -ScriptName $taggerSplat.ScriptName -Parameters $taggerSplat.Parameters -WhatIf $true
     Assert-True ($taggerPreview -match '-FileTypeFilter "LocalLlmSafe"' -and $taggerPreview -match '-IncludeExtensions "\.jpg","\.png"' -and $taggerPreview -match '-ExcludeExtensions "\.heic"' -and $taggerPreview -match '-TagsDictionaryPath "X:\\Pictures\\\.smartmediasorter_tags\.json"') "Tagger preview includes FileTypeFilter, IncludeExtensions, ExcludeExtensions, and TagsDictionaryPath"
 
+    $cfg.Tools.SyncXmp.ThrottleLimit = 12
+    $syncXmpSplat = Get-TuiToolSplat -ToolId "SyncXmp" -Config $cfg
+    $syncXmpPreview = Format-TuiCommandPreview -ScriptName $syncXmpSplat.ScriptName -Parameters $syncXmpSplat.Parameters -WhatIf $true
+    Assert-True ($syncXmpPreview -match '-ThrottleLimit 12') "SyncXmp preview includes ThrottleLimit"
+
     Write-Host "`nTest 4: Piped-stdin end-to-end run (Sorter -WhatIf, quit with Q)..." -ForegroundColor Cyan
     $src = Join-Path $testRoot "src"; $dst = Join-Path $testRoot "dst"
     New-Item -Path $src, $dst -ItemType Directory -Force | Out-Null
