@@ -61,7 +61,11 @@ param(
 
     [Parameter()]
     [ValidateRange(1, 64)]
-    [int]$ThrottleLimit = 8,
+    [int]$ThrottleLimit = [Math]::Clamp([Environment]::ProcessorCount / 2, 1, 4),
+
+    [Parameter()]
+    [ValidateRange(10, 100000)]
+    [int]$ExifToolRecycleAfter = 200,
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
@@ -133,7 +137,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($DatabasePath)) {
     $DatabasePath = Get-NormalizedPath -Path $DatabasePath
 }
 
-Write-SorterLog -Message "Starting Sync-MediaXmpSidecars (Path='$resolvedPath', Mode=$Mode, EmbedDngFromSidecar=$EmbedDngFromSidecar, RemoveSourceSidecar=$RemoveSourceSidecar, ThrottleLimit=$ThrottleLimit, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
+Write-SorterLog -Message "Starting Sync-MediaXmpSidecars (Path='$resolvedPath', Mode=$Mode, EmbedDngFromSidecar=$EmbedDngFromSidecar, RemoveSourceSidecar=$RemoveSourceSidecar, ThrottleLimit=$ThrottleLimit, ExifToolRecycleAfter=$ExifToolRecycleAfter, WhatIf=$WhatIfPreference)" -Level "INFO" -LogFile $LogPath
 
 $sorterDb = if (-not $NoDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath)) {
     Import-SorterDatabase -DbFilePath $DatabasePath -LogFile $LogPath
@@ -211,7 +215,8 @@ if ($useParallel) {
             [System.Collections.Concurrent.ConcurrentQueue[object]]$WorkQ,
             [System.Collections.Concurrent.ConcurrentQueue[object]]$LogQ,
             [System.Collections.Concurrent.ConcurrentQueue[object]]$DngQ,
-            [hashtable]$ProgressSync
+            [hashtable]$ProgressSync,
+            [int]$RecycleAfter
         )
 
         Set-StrictMode -Version Latest
@@ -220,7 +225,7 @@ if ($useParallel) {
 
         $exifSession = $null
         $ensureExifSession = {
-            if ($null -eq $exifSession -or $null -eq $exifSession.Process -or $exifSession.Process.HasExited) {
+            if ($null -eq $exifSession -or $null -eq $exifSession.Process -or $exifSession.Process.HasExited -or $exifSession.CommandSeq -ge $RecycleAfter) {
                 if ($null -ne $exifSession) { Stop-ExifToolStayOpenSession -Session $exifSession }
                 $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $ExifToolBin
             }
@@ -456,7 +461,8 @@ if ($useParallel) {
                 AddArgument($workQueue).
                 AddArgument($logQueue).
                 AddArgument($dngUpdatesQueue).
-                AddArgument($sharedProgress)
+                AddArgument($sharedProgress).
+                AddArgument($ExifToolRecycleAfter)
             $jobs.Add([PSCustomObject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke(); Done = $false })
         }
 
@@ -547,6 +553,11 @@ else {
     try {
         foreach ($rf in $rawFiles) {
             try {
+                if ($exifSession.CommandSeq -ge $ExifToolRecycleAfter) {
+                    # Recycle the long-lived ExifTool process to release accumulated memory.
+                    Stop-ExifToolStayOpenSession -Session $exifSession
+                    $exifSession = Start-ExifToolStayOpenSession -ExifToolBinary $resolvedExifTool
+                }
                 $extLower = $rf.Extension.ToLowerInvariant()
                 $dir      = $rf.DirectoryName
                 $stem     = [System.IO.Path]::GetFileNameWithoutExtension($rf.Name)
