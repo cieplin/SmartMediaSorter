@@ -311,17 +311,16 @@ function Invoke-ExifToolStayOpenCommand {
 
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $timeoutMs = [Math]::Max(5000, $TimeoutSeconds * 1000)
-    $outputLines = [System.Collections.Generic.List[string]]::new()
+    $sb = [System.Text.StringBuilder]::new(4096)
+    $nl = [Environment]::NewLine
 
     while ($true) {
-        $remainingMs = $timeoutMs - [int]$stopwatch.ElapsedMilliseconds
-        if ($remainingMs -le 0) {
-            throw "ExifTool stay_open command timed out after ${TimeoutSeconds}s (seq=$seq)."
-        }
-
         $readTask = $Session.Process.StandardOutput.ReadLineAsync()
-        if (-not $readTask.Wait($remainingMs)) {
-            throw "ExifTool stay_open command timed out after ${TimeoutSeconds}s (seq=$seq)."
+        if (-not $readTask.IsCompleted) {
+            $remainingMs = $timeoutMs - [int]$stopwatch.ElapsedMilliseconds
+            if ($remainingMs -le 0 -or -not $readTask.Wait($remainingMs)) {
+                throw "ExifTool stay_open command timed out after ${TimeoutSeconds}s (seq=$seq)."
+            }
         }
 
         $line = $readTask.GetAwaiter().GetResult()
@@ -331,10 +330,11 @@ function Invoke-ExifToolStayOpenCommand {
         if ($line.Trim() -eq $sentinel) {
             break
         }
-        $outputLines.Add($line)
+        if ($sb.Length -gt 0) { [void]$sb.Append($nl) }
+        [void]$sb.Append($line)
     }
 
-    return ($outputLines -join [Environment]::NewLine)
+    return $sb.ToString()
 }
 
 function Stop-ExifToolStayOpenSession {

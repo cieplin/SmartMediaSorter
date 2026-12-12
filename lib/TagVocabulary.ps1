@@ -90,14 +90,17 @@ function Register-ProtectedPeopleTag {
     if ([string]::IsNullOrWhiteSpace($TagValue)) { return }
     $clean = Format-CleanTag -RawTag $TagValue
     if ([string]::IsNullOrWhiteSpace($clean)) { return }
-    [void]$Dictionary["ProtectedPeopleTags"].Add($clean)
     $fold = Get-TagFoldKey -CleanTag $clean
-    if (-not [string]::IsNullOrWhiteSpace($fold)) { [void]$Dictionary["ProtectedPeopleTags"].Add($fold) }
-    $keysToRemove = @($Dictionary["Tags"].Keys | Where-Object {
-        $_.Equals($clean, [System.StringComparison]::OrdinalIgnoreCase) -or
-        (Get-TagFoldKey -CleanTag $_).Equals($fold, [System.StringComparison]::OrdinalIgnoreCase)
-    })
-    foreach ($rk in $keysToRemove) { $Dictionary["Tags"].Remove($rk) }
+    $addedClean = $Dictionary["ProtectedPeopleTags"].Add($clean)
+    $addedFold  = if (-not [string]::IsNullOrWhiteSpace($fold)) { $Dictionary["ProtectedPeopleTags"].Add($fold) } else { $false }
+    if (-not $addedClean -and -not $addedFold) { return }
+    if ($Dictionary["Tags"].Count -gt 0) {
+        $keysToRemove = @($Dictionary["Tags"].Keys | Where-Object {
+            $_.Equals($clean, [System.StringComparison]::OrdinalIgnoreCase) -or
+            (Get-TagFoldKey -CleanTag $_).Equals($fold, [System.StringComparison]::OrdinalIgnoreCase)
+        })
+        foreach ($rk in $keysToRemove) { $Dictionary["Tags"].Remove($rk) }
+    }
 }
 
 function Test-IsTagProtectedOrForbiddenForAi {
@@ -303,27 +306,36 @@ function Update-TagDictionaryCounts {
     }
 }
 
+$script:EmptyPhotoTagEntry = [PSCustomObject]@{
+    NormalTags                = [string[]]@()
+    ProtectedFlatTags         = [string[]]@()
+    ProtectedHierarchicalTags = [string[]]@()
+    DetectedPeopleNames       = [string[]]@()
+}
+
 function ConvertFrom-ExifToolTagJsonItem {
     param([Parameter(Mandatory = $true)][object]$Item)
-    if ($null -eq $Item -or $null -eq $Item.PSObject.Properties["SourceFile"]) { return $null }
+    if ($null -eq $Item) { return $null }
+    $props = $Item.PSObject.Properties
+    $srcProp = $props["SourceFile"]
+    if ($null -eq $srcProp) { return $null }
 
-    $extractList = {
-        param([object]$val, [bool]$splitSemicolons)
-        $out = [System.Collections.Generic.List[string]]::new()
-        if ($null -eq $val) { return $out }
-        if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) {
-            foreach ($v in $val) { $s = ([string]$v).Trim(); if (-not [string]::IsNullOrWhiteSpace($s)) { $out.Add($s) } }
-        } else {
-            $rawStr = ([string]$val).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($rawStr)) {
-                $pieces = if ($splitSemicolons) { $rawStr -split '[;,]+' } else { @($rawStr) }
-                foreach ($part in $pieces) { $s = $part.Trim(); if (-not [string]::IsNullOrWhiteSpace($s)) { $out.Add($s) } }
-            }
+    $regionVal  = if ($null -ne $props["RegionName"])          { $props["RegionName"].Value }          else { $null }
+    $personVal  = if ($null -ne $props["PersonInImage"])       { $props["PersonInImage"].Value }       else { $null }
+    $hierVal    = if ($null -ne $props["HierarchicalSubject"]) { $props["HierarchicalSubject"].Value } else { $null }
+    $tagsVal    = if ($null -ne $props["TagsList"])            { $props["TagsList"].Value }            else { $null }
+    $subjVal    = if ($null -ne $props["Subject"])             { $props["Subject"].Value }             else { $null }
+    $kwVal      = if ($null -ne $props["Keywords"])            { $props["Keywords"].Value }            else { $null }
+    $xpKwVal    = if ($null -ne $props["XPKeywords"])          { $props["XPKeywords"].Value }          else { $null }
+
+    $norm = Get-NormalizedPath -Path ([string]$srcProp.Value)
+    if ($null -eq $regionVal -and $null -eq $personVal -and $null -eq $hierVal -and $null -eq $tagsVal -and $null -eq $subjVal -and $null -eq $kwVal -and $null -eq $xpKwVal) {
+        return [PSCustomObject]@{
+            SourceFile = $norm
+            Entry      = $script:EmptyPhotoTagEntry
         }
-        return $out
     }
 
-    $norm          = Get-NormalizedPath -Path ([string]$Item.SourceFile)
     $detectedPpl   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $protHierList  = [System.Collections.Generic.List[string]]::new()
     $seenHier      = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -331,29 +343,76 @@ function ConvertFrom-ExifToolTagJsonItem {
     $seenProtFlat  = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $normalList    = [System.Collections.Generic.List[string]]::new()
     $seenNormal    = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $recordPerson  = { param([string]$n) [void]$detectedPpl.Add($n); [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $n.ToLowerInvariant())) }
 
-    foreach ($personProp in @("RegionName", "PersonInImage")) {
-        if ($null -ne $Item.PSObject.Properties[$personProp]) {
-            foreach ($pv in (& $extractList $Item.$personProp $false)) { & $recordPerson $pv }
+    foreach ($val in @($regionVal, $personVal)) {
+        if ($null -eq $val) { continue }
+        if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) {
+            foreach ($v in $val) {
+                $s = ([string]$v).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($s)) {
+                    [void]$detectedPpl.Add($s)
+                    [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $s.ToLowerInvariant()))
+                }
+            }
+        } else {
+            $s = ([string]$val).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($s)) {
+                [void]$detectedPpl.Add($s)
+                [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $s.ToLowerInvariant()))
+            }
         }
     }
-    foreach ($hierProp in @("HierarchicalSubject", "TagsList")) {
-        if ($null -ne $Item.PSObject.Properties[$hierProp]) {
-            foreach ($hv in (& $extractList $Item.$hierProp $false)) {
-                if ((Test-IsHierarchicalPeopleTag -Tag $hv) -or (Test-IsPeopleRootTag -Tag $hv)) {
-                    if ($seenHier.Add($hv)) { $protHierList.Add($hv) }
-                    foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $hv)) { & $recordPerson $pn }
+
+    foreach ($val in @($hierVal, $tagsVal)) {
+        if ($null -eq $val) { continue }
+        $items = if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) { $val } else { @($val) }
+        foreach ($v in $items) {
+            $hv = ([string]$v).Trim()
+            if ([string]::IsNullOrWhiteSpace($hv)) { continue }
+            if ((Test-IsHierarchicalPeopleTag -Tag $hv) -or (Test-IsPeopleRootTag -Tag $hv)) {
+                if ($seenHier.Add($hv)) { $protHierList.Add($hv) }
+                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $hv)) {
+                    [void]$detectedPpl.Add($pn)
+                    [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $pn.ToLowerInvariant()))
                 }
             }
         }
     }
-    foreach ($propName in @("Subject", "Keywords", "XPKeywords")) {
-        if ($null -eq $Item.PSObject.Properties[$propName]) { continue }
-        foreach ($rawPiece in (& $extractList $Item.$propName ($propName -eq "XPKeywords"))) {
+
+    $flatSources = @(
+        @{ Val = $subjVal; Split = $false },
+        @{ Val = $kwVal;   Split = $false },
+        @{ Val = $xpKwVal; Split = $true }
+    )
+    foreach ($fs in $flatSources) {
+        $val = $fs.Val
+        if ($null -eq $val) { continue }
+        $pieces = [System.Collections.Generic.List[string]]::new()
+        if ($val -is [System.Collections.IEnumerable] -and -not ($val -is [string])) {
+            foreach ($v in $val) {
+                $s = ([string]$v).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($s)) { $pieces.Add($s) }
+            }
+        } else {
+            $rawStr = ([string]$val).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($rawStr)) {
+                if ($fs.Split) {
+                    foreach ($part in ($rawStr -split '[;,]+')) {
+                        $s = $part.Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($s)) { $pieces.Add($s) }
+                    }
+                } else {
+                    $pieces.Add($rawStr)
+                }
+            }
+        }
+        foreach ($rawPiece in $pieces) {
             if (Test-IsHierarchicalPeopleTag -Tag $rawPiece) {
                 if ($seenHier.Add($rawPiece)) { $protHierList.Add($rawPiece) }
-                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $rawPiece)) { & $recordPerson $pn }
+                foreach ($pn in (Get-PersonNamesFromHierarchicalTag -Tag $rawPiece)) {
+                    [void]$detectedPpl.Add($pn)
+                    [void]$detectedPpl.Add((Get-TagFoldKey -CleanTag $pn.ToLowerInvariant()))
+                }
                 continue
             }
             $fold = Get-TagFoldKey -CleanTag $rawPiece.ToLowerInvariant()
@@ -365,6 +424,7 @@ function ConvertFrom-ExifToolTagJsonItem {
             if ($clean -and $seenNormal.Add($clean)) { $normalList.Add($clean) }
         }
     }
+
     return [PSCustomObject]@{
         SourceFile = $norm
         Entry      = [PSCustomObject]@{
@@ -381,7 +441,7 @@ function Get-BatchExistingPhotoTags {
         [Parameter(Mandatory = $true)][string]$ExifToolBinary,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$TargetPaths,
         [Parameter()][ValidateRange(1, 64)][int]$ThrottleLimit = 8,
-        [Parameter()][ValidateRange(10, 1000)][int]$BatchSize = 100,
+        [Parameter()][ValidateRange(10, 1000)][int]$BatchSize = 250,
         [Parameter()][bool]$FastRead = $true,
         [Parameter()][ValidateRange(15, 600)][int]$BatchTimeoutSeconds = 120,
         [Parameter()][bool]$ShowProgress = $false,
