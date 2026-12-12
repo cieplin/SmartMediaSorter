@@ -257,7 +257,7 @@ PHOTOS_HOST_PATH=/volume1/Pictures docker compose -f docker/docker-compose.yml -
 ```
 
 ### Synchronizacja i konwersja plików sidecar XMP (`Sync-MediaXmpSidecars.ps1`)
-Jeśli korzystasz równolegle z **ON1 Photo RAW / Lightroom** (`<nazwa>.xmp` + osadzanie w `.dng`) oraz **digiKam / darktable / Immich** (`<nazwa>.orf.xmp`), możesz wielowątkowo (`RunspacePool`, domyślnie do 4 wątków `-ThrottleLimit`, sesje ExifTool restartowane co `-ExifToolRecycleAfter 200` poleceń, z dedykowanymi sesjami `exiftool -stay_open True`) przepisać lub wyrównać wszystkie istniejące pliki XMP w bibliotece:
+Jeśli korzystasz równolegle z **ON1 Photo RAW / Lightroom** (`<nazwa>.xmp` + osadzanie w `.dng`) oraz **digiKam / darktable / Immich** (`<nazwa>.orf.xmp`), możesz wielowątkowo (`RunspacePool`, domyślnie `-ThrottleLimit 8`, sesje ExifTool restartowane co `-ExifToolRecycleAfter 200` poleceń) przepisać lub wyrównać wszystkie istniejące pliki XMP w bibliotece:
 ```powershell
 # Symulacja synchronizacji w obu kierunkach + wbudowania tagów z sidecara do .dng:
 .\Sync-MediaXmpSidecars.ps1 -Path "X:\Pictures\2026\2026-11" -Mode SyncBoth -WhatIf
