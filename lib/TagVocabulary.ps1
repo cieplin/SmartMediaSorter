@@ -9,7 +9,7 @@ $script:LocalLlmSafeRasterExts     = @(".jpg", ".jpeg", ".png")
 $script:RawExtensions              = @(".dng", ".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf")
 $script:AllSupportedExts           = $script:RasterExtensions + $script:RawExtensions
 $script:LocalLlmSafeExts           = $script:LocalLlmSafeRasterExts + $script:RawExtensions
-$script:PeopleRootTagNames         = @("people", "osoby", "faces", "twarze", "person", "osoba")
+$script:PeopleRootTagNames         = @("people", "osoby", "faces", "twarze", "person", "osoba", "ludzie")
 
 function Remove-Diacritics {
     param([AllowEmptyString()][string]$Text)
@@ -62,7 +62,7 @@ function Test-IsPeopleRootTag {
 function Test-IsHierarchicalPeopleTag {
     param([AllowEmptyString()][string]$Tag)
     if ([string]::IsNullOrWhiteSpace($Tag)) { return $false }
-    return ($Tag.Trim() -match '^(?i)(people|osoby|faces|twarze|person|osoba)\s*[|/\\]\s*(.+)$')
+    return ($Tag.Trim() -match '^(?i)(people|osoby|faces|twarze|person|osoba|ludzie)\s*[|/\\]\s*(.+)$')
 }
 
 function Get-PersonNamesFromHierarchicalTag {
@@ -722,6 +722,8 @@ function Write-TagsToPhotoFile {
     }
     $allFlatTags = & $mergeUnique $ProtectedFlatTags $Tags
     $allHierTags = & $mergeUnique $ProtectedHierarchicalTags $Tags
+    $lrHierTags  = @($allHierTags | ForEach-Object { $_ -replace '\s*[/\\]\s*', '|' })
+    $dkTagsList  = @($allHierTags | ForEach-Object { $_ -replace '\s*\|\s*', '/' })
     $baseArgs    = @("-m", "-charset", "filename=UTF8", "-charset", "iptc=UTF8", "-codedcharacterset=utf8", "-overwrite_original")
     if ($PreserveModifyDate) { $baseArgs += "-P" }
 
@@ -737,9 +739,10 @@ function Write-TagsToPhotoFile {
     if ($IsRawFile -and $RawWriteMode -eq "SidecarXmp" -and $extLower -ne ".dng") {
         $xmpPaths = @(Resolve-RawSidecarXmpPaths -RawFilePath $FilePath -NamingMode $RawSidecarNaming)
         foreach ($xmpPath in $xmpPaths) {
-            $args = [System.Collections.Generic.List[string]]::new([string[]]($baseArgs + @("-XMP-dc:Subject=", "-XMP-lr:HierarchicalSubject=")))
+            $args = [System.Collections.Generic.List[string]]::new([string[]]($baseArgs + @("-XMP-dc:Subject=", "-XMP-lr:HierarchicalSubject=", "-XMP-digiKam:TagsList=")))
             foreach ($t in $allFlatTags)  { $args.Add("-XMP-dc:Subject=$t") }
-            foreach ($ht in $allHierTags) { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
+            foreach ($ht in $lrHierTags)  { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
+            foreach ($dk in $dkTagsList)  { $args.Add("-XMP-digiKam:TagsList=$dk") }
             $args.Add($xmpPath)
             $exifOut = Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray()
             & $assertExifWriteOk $exifOut $xmpPath
@@ -747,9 +750,10 @@ function Write-TagsToPhotoFile {
         return [PSCustomObject]@{ ModifiedPath = $xmpPaths[0]; IsSidecar = $true }
     }
 
-    $args = [System.Collections.Generic.List[string]]::new([string[]]($baseArgs + @("-XMP-dc:Subject=", "-IPTC:Keywords=", "-EXIF:XPKeywords=", "-XMP-lr:HierarchicalSubject=")))
+    $args = [System.Collections.Generic.List[string]]::new([string[]]($baseArgs + @("-XMP-dc:Subject=", "-IPTC:Keywords=", "-EXIF:XPKeywords=", "-XMP-lr:HierarchicalSubject=", "-XMP-digiKam:TagsList=")))
     foreach ($t in $allFlatTags)  { $args.Add("-XMP-dc:Subject=$t"); $args.Add("-IPTC:Keywords=$t") }
-    foreach ($ht in $allHierTags) { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
+    foreach ($ht in $lrHierTags)  { $args.Add("-XMP-lr:HierarchicalSubject=$ht") }
+    foreach ($dk in $dkTagsList)  { $args.Add("-XMP-digiKam:TagsList=$dk") }
     $args.Add("-EXIF:XPKeywords=$($allFlatTags -join ';')"); $args.Add($FilePath)
     $exifOut = Invoke-ExifToolStayOpenCommand -Session $ExifSession -Arguments $args.ToArray()
     & $assertExifWriteOk $exifOut $FilePath
