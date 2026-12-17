@@ -72,6 +72,8 @@ function New-DefaultTuiConfig {
             Sorter = @{
                 CopyOnly     = $false
                 Recurse      = $true
+                SetAuthor    = $true
+                Author       = "Łukasz Ciepliński"
                 DatabaseMode = "Standard"
             }
             Duplicates = @{
@@ -394,6 +396,8 @@ function Get-TuiToolSplat {
             $p["DestinationPath"] = [string]$Config.DestinationPath
             if ($o.CopyOnly) { $p["CopyOnly"] = [switch]::new($true) }
             if (-not $o.Recurse) { $p["Recurse"] = $false }
+            if (-not $o.SetAuthor) { $p["SetAuthor"] = $false }
+            elseif (-not [string]::IsNullOrWhiteSpace($o.Author)) { $p["Author"] = [string]$o.Author }
             if ($o.DatabaseMode -eq "RebuildDatabase") { $p["RebuildDatabase"] = [switch]::new($true) }
             elseif ($o.DatabaseMode -eq "NoDatabase") { $p["NoDatabase"] = [switch]::new($true) }
         }

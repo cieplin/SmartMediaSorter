@@ -237,7 +237,7 @@ Recursively scans all subdirectories in parallel, merges local `.smartmediasorte
 ```
 
 ### Setting Author & Copyright on RAW + Paired JPG Files (`Set-MediaAuthor.ps1`)
-Scans for RAW files (`.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`, `.dng`) and writes Author (`EXIF:Artist`, `XMP-dc:Creator`, plus `IPTC:By-line` on JPG) and optional Copyright (auto-dated `© <Year> <Author>` from `DateTimeOriginal`) directly into RAW files, matching paired `.jpg`/`.jpeg` files, and any existing `.xmp` sidecars (without creating new sidecars). By default only fills empty fields; pass `-Force` to overwrite existing values.
+Runs **automatically as a standard post-sort step** in `SmartMediaSorter.ps1` (for each destination month folder containing RAW files; opt out with `-SetAuthor:$false`) and can also be run standalone. Scans for RAW files (`.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`, `.dng`) and writes Author (`EXIF:Artist`, `XMP-dc:Creator`, plus `IPTC:By-line` on JPG) and optional Copyright (auto-dated `© <Year> <Author>` from `DateTimeOriginal`) directly into RAW files, matching paired `.jpg`/`.jpeg` files, and any existing `.xmp` sidecars (without creating new sidecars). By default only fills empty fields; pass `-Force` to overwrite existing values.
 ```powershell
 # Safe dry run (-WhatIf)
 .\Set-MediaAuthor.ps1 -Path "X:\Pictures" -WhatIf

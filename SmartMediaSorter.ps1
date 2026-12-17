@@ -114,8 +114,25 @@ param(
     [string[]]$IncludeExtensions = @(
         ".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp",
         ".tif", ".tiff", ".bmp", ".gif", ".dng", ".cr2",
-        ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw"
+        ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf"
     ),
+
+    [Parameter()]
+    [bool]$SetAuthor = $true,
+
+    [Parameter()]
+    [ValidateNotNullOrEmpty()]
+    [string]$Author = "Łukasz Ciepliński",
+
+    [Parameter()]
+    [bool]$IncludeCopyright = $true,
+
+    [Parameter()]
+    [AllowEmptyString()]
+    [string]$Copyright = "",
+
+    [Parameter()]
+    [switch]$ForceAuthor,
 
     [Parameter()]
     [switch]$PassThru
@@ -180,6 +197,9 @@ $stats = [ordered]@{
     FallbackDateUsed  = 0
     CacheHits         = 0
     DirectoryHashHits = 0
+    AuthorRawUpdated  = 0
+    AuthorJpgUpdated  = 0
+    AuthorXmpUpdated  = 0
     Errors            = 0
     LogPath           = (Resolve-Path -LiteralPath $LogPath).Path
     DatabasePath      = if ($NoDatabase) { $null } else { $DatabasePath }
@@ -271,6 +291,7 @@ foreach ($staleKey in $staleSourceKeys) {
 }
 
 $exifMap = @{}
+$resolvedExifTool = $null
 if ($filesNeedingExif.Count -gt 0) {
     $resolvedExifTool = Resolve-ExifToolBinary -ConfiguredPath $ExifToolPath
     if ($null -ne $resolvedExifTool) {
@@ -484,7 +505,87 @@ if (-not $NoDatabase -and -not $WhatIfPreference -and -not [string]::IsNullOrWhi
     Write-SorterLog -Message "Updated hash database at '$DatabasePath' (SourceDirs=$($sorterDb['SourceDirectories'].Count), DestDirs=$($sorterDb['DestinationDirectories'].Count), DestFiles=$($sorterDb['DestinationFiles'].Count))." -Level "INFO" -LogFile $LogPath
 }
 
-$summaryLine = "Completed SmartMediaSorter: Scanned=$($stats.TotalScanned), Moved=$($stats.Moved), Copied=$($stats.Copied), DuplicatesSkipped=$($stats.DuplicatesSkipped), FallbackDateUsed=$($stats.FallbackDateUsed), CacheHits=$($stats.CacheHits), DirHashHits=$($stats.DirectoryHashHits), Errors=$($stats.Errors). Log='$($stats.LogPath)'"
+# Standard post-sort step: write Author & Copyright metadata on sorted RAW files, paired JPGs, and existing XMP sidecars
+if ($SetAuthor) {
+    $rawExtSet = [System.Collections.Generic.HashSet[string]]::new(
+        [string[]]@(".cr2", ".cr3", ".nef", ".arw", ".orf", ".rw2", ".pef", ".srw", ".raf", ".dng"),
+        [System.StringComparer]::OrdinalIgnoreCase
+    )
+    $setAuthorScript = Join-Path -Path $PSScriptRoot -ChildPath "Set-MediaAuthor.ps1"
+
+    if ($WhatIfPreference) {
+        $hasRawInSource = @($allSourceFiles | Where-Object { $rawExtSet.Contains($_.Extension) }).Count -gt 0
+        if ($hasRawInSource) {
+            Write-SorterLog -Message "WhatIf: Would run Set-MediaAuthor.ps1 (Author='$Author', IncludeCopyright=$IncludeCopyright, Force=$ForceAuthor) on destination month folders after sorting." -Level "WHATIF" -LogFile $LogPath
+        }
+    }
+    elseif ($destDirsToRefresh.Count -gt 0) {
+        $dirsWithRaw = [System.Collections.Generic.List[string]]::new()
+        foreach ($d in $destDirsToRefresh) {
+            if (-not (Test-Path -LiteralPath $d -PathType Container)) { continue }
+            $hasRaw = $false
+            foreach ($fi in [System.IO.DirectoryInfo]::new($d).GetFiles()) {
+                if ($rawExtSet.Contains($fi.Extension)) {
+                    $hasRaw = $true
+                    break
+                }
+            }
+            if ($hasRaw) { $dirsWithRaw.Add($d) }
+        }
+
+        if ($dirsWithRaw.Count -gt 0) {
+            if (-not (Test-Path -LiteralPath $setAuthorScript -PathType Leaf)) {
+                Write-SorterLog -Message "Post-sort Set-MediaAuthor skipped: script not found at '$setAuthorScript'." -Level "WARN" -LogFile $LogPath
+            }
+            else {
+                if ($null -eq $resolvedExifTool) {
+                    $resolvedExifTool = Resolve-ExifToolBinary -ConfiguredPath $ExifToolPath
+                }
+                if ($null -eq $resolvedExifTool) {
+                    Write-SorterLog -Message "Post-sort Set-MediaAuthor skipped: ExifTool ('$ExifToolPath') is not available." -Level "WARN" -LogFile $LogPath
+                }
+                else {
+                    Write-SorterLog -Message "Running post-sort Set-MediaAuthor on $($dirsWithRaw.Count) destination folder(s) (Author='$Author', IncludeCopyright=$IncludeCopyright)..." -Level "INFO" -LogFile $LogPath
+                    foreach ($monthDir in $dirsWithRaw) {
+                        try {
+                            $authorParams = @{
+                                Path             = $monthDir
+                                Recurse          = $false
+                                Author           = $Author
+                                IncludeCopyright = [bool]$IncludeCopyright
+                                Copyright        = $Copyright
+                                ExifToolPath     = $resolvedExifTool
+                                LogPath          = $LogPath
+                                PassThru         = $true
+                            }
+                            if ($ForceAuthor) { $authorParams["Force"] = $true }
+                            if ($NoDatabase) {
+                                $authorParams["NoDatabase"] = $true
+                            }
+                            elseif (-not [string]::IsNullOrWhiteSpace($DatabasePath)) {
+                                $authorParams["DatabasePath"] = $DatabasePath
+                            }
+
+                            $authorRes = & $setAuthorScript @authorParams
+                            if ($null -ne $authorRes) {
+                                $stats.AuthorRawUpdated += [int]$authorRes.RawUpdated
+                                $stats.AuthorJpgUpdated += [int]$authorRes.JpgUpdated
+                                $stats.AuthorXmpUpdated += [int]$authorRes.XmpUpdated
+                                $stats.Errors           += [int]$authorRes.Errors
+                            }
+                        }
+                        catch {
+                            $stats.Errors++
+                            Write-SorterLog -Message "Post-sort Set-MediaAuthor failed for '$monthDir': $($_.Exception.Message)" -Level "ERROR" -LogFile $LogPath
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+$summaryLine = "Completed SmartMediaSorter: Scanned=$($stats.TotalScanned), Moved=$($stats.Moved), Copied=$($stats.Copied), DuplicatesSkipped=$($stats.DuplicatesSkipped), FallbackDateUsed=$($stats.FallbackDateUsed), CacheHits=$($stats.CacheHits), DirHashHits=$($stats.DirectoryHashHits), AuthorUpdated=(RAW:$($stats.AuthorRawUpdated),JPG:$($stats.AuthorJpgUpdated),XMP:$($stats.AuthorXmpUpdated)), Errors=$($stats.Errors). Log='$($stats.LogPath)'"
 Write-SorterLog -Message $summaryLine -Level "INFO" -LogFile $LogPath
 
 Write-SorterSummary -Stats $stats -NoDatabase ([bool]$NoDatabase)
