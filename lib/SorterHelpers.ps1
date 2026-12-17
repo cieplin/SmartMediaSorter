@@ -91,6 +91,9 @@ function Write-SorterSummary {
     Write-Host "Duplicates skipped  : $($Stats.DuplicatesSkipped)" -ForegroundColor Yellow
     Write-Host "Fallback date used  : $($Stats.FallbackDateUsed)"
     Write-Host "Database cache hits : $($Stats.CacheHits) (DirHash hits: $($Stats.DirectoryHashHits))" -ForegroundColor Gray
+    if ($Stats.Contains("AuthorRawUpdated") -and (($Stats.AuthorRawUpdated + $Stats.AuthorJpgUpdated + $Stats.AuthorXmpUpdated) -gt 0)) {
+        Write-Host "Author updated      : RAW=$($Stats.AuthorRawUpdated), JPG=$($Stats.AuthorJpgUpdated), XMP=$($Stats.AuthorXmpUpdated)" -ForegroundColor Cyan
+    }
     Write-Host "Errors              : $($Stats.Errors)" -ForegroundColor $(if ($Stats.Errors -gt 0) { "Red" } else { "Gray" })
     Write-Host "Database file       : $(if ($NoDatabase) { '(disabled)' } else { $Stats.DatabasePath })"
     Write-Host "Log file            : $($Stats.LogPath)"

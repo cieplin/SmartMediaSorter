@@ -96,6 +96,8 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "ConfigDir"; Prop = "DestinationPath"; LabelKey = "FldDestPath" }
                 @{ Kind = "Bool"; Prop = "CopyOnly"; LabelKey = "FldCopyOnly" }
                 @{ Kind = "Bool"; Prop = "Recurse"; LabelKey = "FldRecurse" }
+                @{ Kind = "Bool"; Prop = "SetAuthor"; LabelKey = "FldPostSortSetAuthor" }
+                @{ Kind = "String"; Prop = "Author"; AllowEmpty = $false; LabelKey = "FldAuthorName" }
                 @{ Kind = "Cycle"; Prop = "DatabaseMode"; LabelKey = "FldDatabaseMode"; Choices = @("Standard", "RebuildDatabase", "NoDatabase") }
             )
         }

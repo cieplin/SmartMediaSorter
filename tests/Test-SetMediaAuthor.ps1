@@ -207,6 +207,35 @@ try {
     Assert-True ($tRaw2After.Artist -eq "Łukasz Ciepliński" -and $tRaw2After.Copyright -eq "© 2023 Łukasz Ciepliński") "Pair 2 RAW overwritten with Łukasz Ciepliński and © 2023"
     Assert-True ($tJpg2After.Artist -eq "Łukasz Ciepliński" -and $tJpg2After.'By-line' -eq "Łukasz Ciepliński" -and $tJpg2After.CopyrightNotice -eq "© 2023 Łukasz Ciepliński") "Pair 2 JPG overwritten with Łukasz Ciepliński and © 2023"
 
+    # Test 5: SmartMediaSorter.ps1 automatically runs Set-MediaAuthor as standard post-sort step
+    Write-Host "`nTest 5: SmartMediaSorter.ps1 runs Set-MediaAuthor automatically after sorting RAW + JPG..." -ForegroundColor Cyan
+    $sorterScript = Join-Path -Path $repoRoot -ChildPath "SmartMediaSorter.ps1"
+    $sortSrc = Join-Path $testRoot "sort_src"
+    $sortDst = Join-Path $testRoot "sort_dst"
+    New-Item -Path $sortSrc, $sortDst -ItemType Directory -Force | Out-Null
+
+    $srcRaw = Join-Path $sortSrc "P1000100.dng"
+    $srcJpg = Join-Path $sortSrc "P1000100.jpg"
+    New-MinimalTiffRawFile -FilePath $srcRaw
+    New-MinimalJpegFile -FilePath $srcJpg
+    & $resolvedExifTool -m -overwrite_original "-DateTimeOriginal=2022:08:20 14:30:05" $srcRaw $srcJpg | Out-Null
+
+    $sortStats = & $sorterScript -SourcePath $sortSrc -DestinationPath $sortDst -ExifToolPath $resolvedExifTool -LogPath $testLog -PassThru
+    Assert-True ($sortStats.Errors -eq 0 -and $sortStats.Moved -eq 2) "SmartMediaSorter moved 2 files (RAW + JPG) with 0 errors"
+    Assert-True ($sortStats.AuthorRawUpdated -eq 1 -and $sortStats.AuthorJpgUpdated -eq 1) "Post-sort Set-MediaAuthor updated 1 RAW and 1 paired JPG automatically"
+
+    $sortedRaw = Join-Path $sortDst "2022/2022-08/2022-08-20_143005_000.dng"
+    $sortedJpg = Join-Path $sortDst "2022/2022-08/2022-08-20_143005_000.jpg"
+    $tSortedRaw = Read-TagsJson -ExifToolBin $resolvedExifTool -FilePath $sortedRaw
+    $tSortedJpg = Read-TagsJson -ExifToolBin $resolvedExifTool -FilePath $sortedJpg
+    Assert-True ($tSortedRaw.Artist -eq "Łukasz Ciepliński" -and $tSortedRaw.Copyright -eq "© 2022 Łukasz Ciepliński") "Sorted RAW received automatic Author & 2022 Copyright"
+    Assert-True ($tSortedJpg.Artist -eq "Łukasz Ciepliński" -and $tSortedJpg.'By-line' -eq "Łukasz Ciepliński" -and $tSortedJpg.CopyrightNotice -eq "© 2022 Łukasz Ciepliński") "Sorted paired JPG received automatic Author & 2022 Copyright"
+
+    $sortDb = Import-SorterDatabase -DbFilePath (Join-Path $sortDst ".smartmediasorter_db.json") -LogFile $testLog
+    $normSortedRaw = Get-NormalizedPath -Path $sortedRaw
+    $sortedRawSha = (Get-FileHash -LiteralPath $sortedRaw -Algorithm SHA256).Hash
+    Assert-True ($sortDb["DestinationFiles"].ContainsKey($normSortedRaw) -and $sortDb["DestinationFiles"][$normSortedRaw]["Sha256"] -eq $sortedRawSha) "Post-sort database SHA-256 matches updated RAW"
+
     Write-Host "`nALL SET-MEDIAAUTHOR TESTS PASSED SUCCESSFULLY!" -ForegroundColor Green
 }
 finally {

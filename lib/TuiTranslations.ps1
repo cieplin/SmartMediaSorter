@@ -105,6 +105,7 @@ $script:TuiTranslations = @{
         FldForceAuthor       = "Nadpisuj istniejącego autora/Copyright (-Force)"
         FldUpdatePairedJpg   = "Aktualizuj powiązane pliki JPG (-UpdatePairedJpg)"
         FldUpdateExistingXmp = "Aktualizuj istniejące sidecary XMP (-UpdateExistingXmp)"
+        FldPostSortSetAuthor = "Ustaw autora RAW + JPG po sortowaniu (-SetAuthor)"
     }
     en = @{
         AppTitle             = "SmartMediaSorter — Interactive Toolkit (TUI)"
@@ -202,6 +203,7 @@ $script:TuiTranslations = @{
         FldForceAuthor       = "Overwrite existing Author/Copyright (-Force)"
         FldUpdatePairedJpg   = "Update paired JPG files (-UpdatePairedJpg)"
         FldUpdateExistingXmp = "Update existing XMP sidecars (-UpdateExistingXmp)"
+        FldPostSortSetAuthor = "Set RAW + JPG author after sorting (-SetAuthor)"
     }
 }
 
