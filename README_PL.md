@@ -270,13 +270,28 @@ Jeśli korzystasz równolegle z **ON1 Photo RAW / Lightroom** (`<nazwa>.xmp` + o
 ```
 Przy późniejszym retagowaniu w `Tag-MediaPhotos.ps1` (domyślny `-RawSidecarNaming Auto` lub `-RawSidecarNaming Both`) skrypt automatycznie uaktualnia **oba** pliki XMP oraz zapisuje tagi bezpośrednio wewnątrz `.dng`.
 
+### Ustawianie autora i Copyright dla plików RAW + odpowiadających JPG (`Set-MediaAuthor.ps1`)
+Skrypt skanuje katalog w poszukiwaniu plików RAW (`.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`, `.dng`) i wpisuje autora (`EXIF:Artist`, `XMP-dc:Creator`, na JPG także `IPTC:By-line`) oraz opcjonalne pole `Copyright` (domyślnie `© <rok_zdjęcia> <Autor>` na podstawie `DateTimeOriginal`) bezpośrednio do plików RAW, ich odpowiadających plików `.jpg`/`.jpeg` oraz ewentualnych istniejących sidecarów `.xmp` (bez tworzenia nowych sidecarów). Domyślnie uzupełnia wyłącznie puste pola — nadpisanie istniejących wymaga przełącznika `-Force`.
+```powershell
+# Bezpieczna symulacja (-WhatIf) z domyślnym autorem ("Łukasz Ciepliński") i automatycznym rokiem w Copyright:
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures" -WhatIf
+
+# Zapis na żywo (uzupełnia puste pola, 8 wątków równoległych, odświeża SHA-256 w .smartmediasorter_db.json):
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures"
+
+# Nadpisanie istniejących wpisów autora i własny tekst Copyright:
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures" -Author "Łukasz Ciepliński" -Force
+```
+
 ---
 
 ## Uruchamianie testów automatycznych
 
-Skrypty testów integracyjnych weryfikują wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
+Skrypty testów integracyjnych weryfikują wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SetMediaAuthor.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaUI.ps1
 ```

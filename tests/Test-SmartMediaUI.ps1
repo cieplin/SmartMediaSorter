@@ -60,7 +60,7 @@ try {
     Assert-True ($fb.UsedFallback -and $fb.SavedPath -and (Test-Path -LiteralPath $fb.SavedPath)) "Unwritable config path falls back to the temp directory"
 
     Write-Host "`nTest 3: CLI command preview for all tools..." -ForegroundColor Cyan
-    foreach ($tool in @("Sorter", "Duplicates", "RemoveDuplicates", "Tagger", "SyncXmp")) {
+    foreach ($tool in @("Sorter", "Duplicates", "RemoveDuplicates", "Tagger", "SyncXmp", "SetAuthor")) {
         $splat = Get-TuiToolSplat -ToolId $tool -Config $cfg
         $line = Format-TuiCommandPreview -ScriptName $splat.ScriptName -Parameters $splat.Parameters -WhatIf $true
         Assert-True ($line.StartsWith(".\$($splat.ScriptName)") -and $line.EndsWith("-WhatIf") -and (Test-Path (Join-Path $repoRoot $splat.ScriptName))) "$tool preview -> $($splat.ScriptName)"
@@ -80,6 +80,13 @@ try {
     $syncXmpSplat = Get-TuiToolSplat -ToolId "SyncXmp" -Config $cfg
     $syncXmpPreview = Format-TuiCommandPreview -ScriptName $syncXmpSplat.ScriptName -Parameters $syncXmpSplat.Parameters -WhatIf $true
     Assert-True ($syncXmpPreview -match '-ThrottleLimit 12') "SyncXmp preview includes ThrottleLimit"
+
+    $cfg.Tools.SetAuthor.Author = "Łukasz Ciepliński"
+    $cfg.Tools.SetAuthor.Force = $true
+    $cfg.Tools.SetAuthor.ThrottleLimit = 6
+    $setAuthorSplat = Get-TuiToolSplat -ToolId "SetAuthor" -Config $cfg
+    $setAuthorPreview = Format-TuiCommandPreview -ScriptName $setAuthorSplat.ScriptName -Parameters $setAuthorSplat.Parameters -WhatIf $true
+    Assert-True ($setAuthorPreview -match '-Author "Łukasz Ciepliński"' -and $setAuthorPreview -match '-Force' -and $setAuthorPreview -match '-ThrottleLimit 6') "SetAuthor preview includes Author, Force, and ThrottleLimit"
 
     Write-Host "`nTest 4: Piped-stdin end-to-end run (Sorter -WhatIf, quit with Q)..." -ForegroundColor Cyan
     $src = Join-Path $testRoot "src"; $dst = Join-Path $testRoot "dst"

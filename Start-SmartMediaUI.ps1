@@ -6,12 +6,13 @@
 
 .DESCRIPTION
     Provides an arrow-key and hotkey driven console dashboard (with automatic line-input fallback
-    for SSH pipes and automated tests) covering all 5 SmartMediaSorter tools:
+    for SSH pipes and automated tests) covering all 6 SmartMediaSorter tools:
       1. SmartMediaSorter.ps1       (EXIF photo sorting & renaming)
       2. Find-MediaDuplicates.ps1   (3-stage duplicate detection & isolation)
       3. Remove-DuplicateFolders.ps1(Recoverable removal of _Duplicates folders)
       4. Tag-MediaPhotos.ps1        (Hybrid Cloud/Local GPU/NAS AI photo auto-tagging)
       5. Sync-MediaXmpSidecars.ps1  (ON1/Lightroom <-> digiKam/Immich XMP & DNG sync)
+      6. Set-MediaAuthor.ps1        (Author & Copyright writer for RAW + paired JPG + existing XMP)
 
     Persists preferences in .smartmediasorter_ui.json (with automatic /tmp fallback in read-only
     Docker containers) and starts with -WhatIf ENABLED by default on first launch for safety.
@@ -147,6 +148,19 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "Cycle"; Prop = "Mode"; LabelKey = "FldSyncMode"; Choices = @("SyncBoth", "FullNameToBaseName", "BaseNameToFullName") }
                 @{ Kind = "Bool"; Prop = "EmbedDngFromSidecar"; LabelKey = "FldEmbedDng" }
                 @{ Kind = "Bool"; Prop = "RemoveSourceSidecar"; LabelKey = "FldRemoveSrcXmp" }
+                @{ Kind = "Int"; Prop = "ThrottleLimit"; Min = 1; Max = 64; LabelKey = "FldThrottleLimit" }
+            )
+        }
+        "SetAuthor" {
+            return @(
+                @{ Kind = "TargetScope"; LabelKey = "FldTargetScope" }
+                @{ Kind = "TargetBrowse"; LabelKey = "FldBrowseTarget" }
+                @{ Kind = "String"; Prop = "Author"; AllowEmpty = $false; LabelKey = "FldAuthorName" }
+                @{ Kind = "Bool"; Prop = "IncludeCopyright"; LabelKey = "FldIncludeCopyright" }
+                @{ Kind = "String"; Prop = "Copyright"; AllowEmpty = $true; LabelKey = "FldCopyrightText" }
+                @{ Kind = "Bool"; Prop = "Force"; LabelKey = "FldForceAuthor" }
+                @{ Kind = "Bool"; Prop = "UpdatePairedJpg"; LabelKey = "FldUpdatePairedJpg" }
+                @{ Kind = "Bool"; Prop = "UpdateExistingXmp"; LabelKey = "FldUpdateExistingXmp" }
                 @{ Kind = "Int"; Prop = "ThrottleLimit"; Min = 1; Max = 64; LabelKey = "FldThrottleLimit" }
             )
         }
@@ -351,7 +365,8 @@ $mainItems = @(
     @{ Key = "3"; ToolId = "RemoveDuplicates"; TitleKey = "Menu3Title" }
     @{ Key = "4"; ToolId = "Tagger";           TitleKey = "Menu4Title" }
     @{ Key = "5"; ToolId = "SyncXmp";          TitleKey = "Menu5Title" }
-    @{ Key = "6"; ToolId = "Dirs";             TitleKey = "Menu6Title" }
+    @{ Key = "6"; ToolId = "SetAuthor";        TitleKey = "Menu6Title" }
+    @{ Key = "7"; ToolId = "Dirs";             TitleKey = "Menu7Title" }
     @{ Key = "Q"; ToolId = "Quit";             TitleKey = "MenuQuit" }
 )
 
@@ -381,7 +396,7 @@ while ($true) {
     if ($act.Kind -in @("Enter", "Space")) {
         $activateIdx = $mainSel
     }
-    elseif ($act.Kind -eq "Number" -and $act.Number -ge 1 -and $act.Number -le 6) {
+    elseif ($act.Kind -eq "Number" -and $act.Number -ge 1 -and $act.Number -le 7) {
         $activateIdx = $act.Number - 1
         $mainSel = $activateIdx
     }
