@@ -236,13 +236,28 @@ Recursively scans all subdirectories in parallel, merges local `.smartmediasorte
 .\Build-CentralTagsDictionary.ps1 -Path "X:\Pictures" -TagsDictionaryPath "X:\Pictures\.smartmediasorter_tags.json" -RemoveLocalDictionaries
 ```
 
+### Setting Author & Copyright on RAW + Paired JPG Files (`Set-MediaAuthor.ps1`)
+Scans for RAW files (`.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.rw2`, `.pef`, `.srw`, `.raf`, `.dng`) and writes Author (`EXIF:Artist`, `XMP-dc:Creator`, plus `IPTC:By-line` on JPG) and optional Copyright (auto-dated `© <Year> <Author>` from `DateTimeOriginal`) directly into RAW files, matching paired `.jpg`/`.jpeg` files, and any existing `.xmp` sidecars (without creating new sidecars). By default only fills empty fields; pass `-Force` to overwrite existing values.
+```powershell
+# Safe dry run (-WhatIf)
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures" -WhatIf
+
+# Fill empty Author & auto-dated Copyright fields (parallel ExifTool workers + SHA-256 DB refresh)
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures"
+
+# Overwrite existing author/copyright values
+.\Set-MediaAuthor.ps1 -Path "X:\Pictures" -Author "Łukasz Ciepliński" -Force
+```
+
 ---
 
 ## Running Automated Tests
 
-The integration test suites verify all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
+The integration test suites verify all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SetMediaAuthor.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaUI.ps1
 ```

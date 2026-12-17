@@ -118,6 +118,17 @@ function New-DefaultTuiConfig {
                 RemoveSourceSidecar = $false
                 ThrottleLimit       = 8
             }
+            SetAuthor = @{
+                TargetSelection   = "Destination"
+                CustomPath        = ""
+                Author            = "Łukasz Ciepliński"
+                IncludeCopyright  = $true
+                Copyright         = ""
+                Force             = $false
+                UpdatePairedJpg   = $true
+                UpdateExistingXmp = $true
+                ThrottleLimit     = 8
+            }
         }
     }
 }
@@ -444,6 +455,18 @@ function Get-TuiToolSplat {
             $p["EmbedDngFromSidecar"] = [bool]$o.EmbedDngFromSidecar
             $p["ThrottleLimit"] = [int]$o.ThrottleLimit
             if ($o.RemoveSourceSidecar) { $p["RemoveSourceSidecar"] = [switch]::new($true) }
+        }
+        '^(SetAuthor|Set-MediaAuthor(\.ps1)?)$' {
+            $scriptName = "Set-MediaAuthor.ps1"
+            $o = $Config.Tools.SetAuthor
+            $p["Path"] = Resolve-TuiEffectiveTargetPath -Config $Config -ToolOptions $o
+            $p["Author"] = [string]$o.Author
+            $p["IncludeCopyright"] = [bool]$o.IncludeCopyright
+            if (-not [string]::IsNullOrWhiteSpace($o.Copyright)) { $p["Copyright"] = [string]$o.Copyright }
+            if ($o.Force) { $p["Force"] = [switch]::new($true) }
+            if (-not $o.UpdatePairedJpg) { $p["UpdatePairedJpg"] = $false }
+            if (-not $o.UpdateExistingXmp) { $p["UpdateExistingXmp"] = $false }
+            $p["ThrottleLimit"] = [int]$o.ThrottleLimit
         }
         default { throw "Unknown TUI ToolId: '$ToolId'" }
     }
