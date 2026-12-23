@@ -36,12 +36,17 @@ function Get-GeminiModelPricingPerMillion {
     if ($m -like "*gemini-4-hydrogen*") { return @{ Input = 1.50; CachedInput = 0.075; Output = 7.50 } }
     if ($m -like "*gemini-4-neon*")     { return @{ Input = 3.00; CachedInput = 0.15;  Output = 15.00 } }
     if ($m -like "*gemini-4-carbon*")   { return @{ Input = 4.00; CachedInput = 0.20;  Output = 20.00 } }
-    if ($m -like "*gemini-3.8-flash*" -or $m -like "*gemini-3.7-flash*") {
+    if ($m -like "*gemini-3.8-flash*" -or $m -like "*gemini-3.7-flash*" -or $m -like "*gemini-3.6-flash*") {
         if ($is2027OrLater) { return @{ Input = 1.50; CachedInput = 0.15; Output = 7.50 } }
         return @{ Input = 0.75; CachedInput = 0.075; Output = 3.75 }
     }
-    if ($m -like "*gemini-3.5-flash-lite*" -or $m -like "*flash-lite*") { return @{ Input = 0.30; CachedInput = 0.03; Output = 1.20 } }
+    if ($m -like "*-free*" -or $m -like "*/free*" -or $m -eq "free") { return @{ Input = 0.0; CachedInput = 0.0; Output = 0.0 } }
+    if ($m -like "*gemini-2.5-flash-lite*") { return @{ Input = 0.10; CachedInput = 0.01; Output = 0.40 } }
+    if ($m -like "*gemini-3.5-flash-lite*" -or $m -like "*flash-lite*") { return @{ Input = 0.30; CachedInput = 0.03; Output = 2.50 } }
     if ($m -like "*gemini-2.5-flash*")                                  { return @{ Input = 0.30; CachedInput = 0.03; Output = 2.50 } }
+    if ($m -like "*claude-haiku-5-5*" -or $m -like "*claude-haiku-5.5*") { return @{ Input = 0.10; CachedInput = 0.01; Output = 0.50 } }
+    if ($m -like "*claude-haiku-4-5*" -or $m -like "*claude-haiku-4.5*") { return @{ Input = 0.80; CachedInput = 0.08; Output = 4.00 } }
+    if ($m -like "*gpt-5-nano*" -or $m -like "*gpt-5.4-nano*")           { return @{ Input = 0.10; CachedInput = 0.01; Output = 0.40 } }
     return @{ Input = 1.50; CachedInput = 0.075; Output = 7.50 }
 }
 
@@ -50,7 +55,8 @@ function Get-GeminiRequestCostUsd {
         [Parameter(Mandatory = $true)][string]$ModelName,
         [Parameter()][long]$PromptTokens = 0, [Parameter()][long]$CachedTokens = 0,
         [Parameter()][long]$CandidatesTokens = 0, [Parameter()][long]$ThoughtsTokens = 0,
-        [Parameter()][System.Collections.IDictionary]$CustomRates = $null
+        [Parameter()][System.Collections.IDictionary]$CustomRates = $null,
+        [Parameter()][bool]$IsBatch = $false
     )
     $rates = Get-GeminiModelPricingPerMillion -ModelName $ModelName -CustomRates $CustomRates
     $nonCachedPrompt = [Math]::Max(0L, $PromptTokens - $CachedTokens)
@@ -59,7 +65,25 @@ function Get-GeminiRequestCostUsd {
         ([decimal]$nonCachedPrompt / 1000000.0) * [decimal]$rates["Input"] +
         ([decimal]$CachedTokens / 1000000.0)    * [decimal]$rates["CachedInput"] +
         ([decimal]$billableOutput / 1000000.0)  * [decimal]$rates["Output"]
+    if ($IsBatch) {
+        $cost = $cost * [decimal]0.5
+    }
     return [Math]::Round($cost, 6)
+}
+
+function Get-CloudBatchEstimatedCostUsd {
+    param(
+        [Parameter(Mandatory = $true)][string]$ModelName,
+        [Parameter(Mandatory = $true)][int]$PhotoCount,
+        [Parameter()][bool]$IsBatch = $true,
+        [Parameter()][long]$AvgPromptTokensPerPhoto = 1100,
+        [Parameter()][long]$AvgOutputTokensPerPhoto = 140,
+        [Parameter()][System.Collections.IDictionary]$CustomRates = $null
+    )
+    if ($PhotoCount -le 0) { return [decimal]0.0 }
+    $totalIn  = [long]$PhotoCount * $AvgPromptTokensPerPhoto
+    $totalOut = [long]$PhotoCount * $AvgOutputTokensPerPhoto
+    return (Get-GeminiRequestCostUsd -ModelName $ModelName -PromptTokens $totalIn -CandidatesTokens $totalOut -CustomRates $CustomRates -IsBatch $IsBatch)
 }
 
 function New-EmptyBudgetLedger {

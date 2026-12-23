@@ -6,6 +6,12 @@
 .smartmediasorter_ui.json
 .smartmediasorter_tags.json
 .smartmediasorter_budget.json
+.smartmediasorter_batch_jobs.json
+
+# Lokalne pliki sekretów / kluczy API (nigdy nie commitować)
+.env
+.env.*
+!.env.example
 
 # Ignoruj wszystkie pliki .md z wyjątkiem dokumentacji i specyfikacji projektu
 *.md

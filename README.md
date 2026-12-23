@@ -249,15 +249,54 @@ Scans for RAW files (`.cr2`, `.cr3`, `.nef`, `.arw`, `.orf`, `.rw2`, `.pef`, `.s
 .\Set-MediaAuthor.ps1 -Path "X:\Pictures" -Author "Łukasz Ciepliński" -Force
 ```
 
+### Cloud Batch Photo Tagging (`Tag-MediaPhotosBatch.ps1`)
+Alternative to local/hybrid `Tag-MediaPhotos.ps1` that uses cloud **Batch APIs (50% off)** or paced free-tier queues with checkpoints, while preserving `JPG + RAW` pairing, `.smartmediasorter_tags.json` vocabulary reuse, immutable `People|...` tag protection, and `.env` API key loading.
+
+Copy `.env.example` to `.env` and fill in only the keys you need (`GEMINI_FREE_API_KEY`, `GEMINI_PAID_API_KEY` or shared `GEMINI_API_KEY`, and `OPENCODE_API_KEY`). You can also set the default photo root (`SMARTMEDIA_DEFAULT_PATH`), database path (`SMARTMEDIA_DATABASE_PATH` — `.json` file or directory), and tags dictionary (`SMARTMEDIA_TAGS_DICTIONARY_PATH`) in `.env`. Both `.env` and `.smartmediasorter_batch_jobs.json` are gitignored.
+
+`.smartmediasorter_db.json` stores `TaggedAtUtc` and `TagProviderModel` (e.g. `GeminiBatch:gemini-3.5-flash-lite`) per tagged file, so switching models or providers automatically skips already-tagged unchanged photos unless `-ForceRetag` is passed.
+
+| Mode (`-ProviderMode`) | Mechanism | Default Model (`-Model`) | `.env` Key | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `GooglePaidBatch` | Gemini Batch API (`:batchGenerateContent` + JSONL File API, **50% off**) | `gemini-3.5-flash-lite` | `GEMINI_PAID_API_KEY` (fallback `GEMINI_API_KEY`) | Cheapest billed Google batch mode (`SubmitOnly` / `Collect`) |
+| `GoogleFree` | Paced RPM queue on `:generateContent` with `429 Retry-After` & checkpoints | `gemini-3.5-flash-lite` | `GEMINI_FREE_API_KEY` (fallback `GEMINI_API_KEY`) | Google does not expose Batch API on Free Tier (`403`) |
+| `OpenCodePaidBatch` | OpenCode Console Batch API (`POST /inference/v1/batches`, **50% off**) | `claude-haiku-5-5` | `OPENCODE_API_KEY` | Cheapest paid OpenCode vision batch (`SubmitOnly` / `Collect`) |
+| `OpenCodeFree` | Local queue calling the official `opencode run` CLI | `opencode/nemotron-3.5-super-vl-free` | none | OpenCode free-tier models require the official CLI (direct HTTP returns `403`) |
+
+> **Privacy note:** Free tiers (`GoogleFree`, some `OpenCodeFree` models) may retain or use submitted photos to improve provider models. Use `GooglePaidBatch` or `OpenCodePaidBatch` for sensitive libraries.
+
+```powershell
+# Dry run with cost estimate (zero HTTP/CLI calls):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -WhatIf
+
+# Two-phase workflow for large libraries:
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action SubmitOnly
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action Status
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action Collect
+
+# OpenCode paid Batch API:
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode OpenCodePaidBatch -EnvFile ".\.env"
+
+# Google Free Tier (RPM-paced queue with resume):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GoogleFree -RequestsPerMinute 6
+
+# OpenCode Free (via local `opencode` CLI):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode OpenCodeFree
+
+# Via Docker Compose:
+PHOTOS_HOST_PATH=/volume1/Pictures docker compose -f docker/docker-compose.yml --profile batch run --rm batch-tagger -Path /photos -ProviderMode GooglePaidBatch -WhatIf
+```
+
 ---
 
 ## Running Automated Tests
 
-The integration test suites verify all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
+The integration test suites verify all tools (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Tag-MediaPhotosBatch.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) alongside the shared module `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotosBatch.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SetMediaAuthor.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaUI.ps1
 ```

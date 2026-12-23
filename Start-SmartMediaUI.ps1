@@ -141,6 +141,26 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "Bool"; Prop = "ForceRetag"; LabelKey = "FldForceRetag" }
             )
         }
+        "CloudBatchTagger" {
+            return @(
+                @{ Kind = "TargetScope"; LabelKey = "FldTargetScope" }
+                @{ Kind = "TargetBrowse"; LabelKey = "FldBrowseTarget" }
+                @{ Kind = "Cycle"; Prop = "ProviderMode"; LabelKey = "FldBatchProviderMode"; Choices = @("GooglePaidBatch", "GoogleFree", "OpenCodePaidBatch", "OpenCodeFree") }
+                @{ Kind = "Cycle"; Prop = "Action"; LabelKey = "FldBatchAction"; Choices = @("SubmitAndWait", "SubmitOnly", "Collect", "Status", "Cancel") }
+                @{ Kind = "String"; Prop = "Model"; AllowEmpty = $true; LabelKey = "FldBatchModel" }
+                @{ Kind = "String"; Prop = "EnvFile"; AllowEmpty = $true; LabelKey = "FldEnvFile" }
+                @{ Kind = "Int"; Prop = "BatchChunkSize"; Min = 1; Max = 5000; LabelKey = "FldBatchChunkSize" }
+                @{ Kind = "Int"; Prop = "RequestsPerMinute"; Min = 1; Max = 120; LabelKey = "FldRequestsPerMinute" }
+                @{ Kind = "Int"; Prop = "MaxRequestsPerRun"; Min = 0; Max = 100000; LabelKey = "FldMaxRequestsPerRun" }
+                @{ Kind = "Cycle"; Prop = "TagLanguage"; LabelKey = "FldTagLang"; Choices = @("pl", "en", "de") }
+                @{ Kind = "Int"; Prop = "MaxTags"; Min = 1; Max = 20; LabelKey = "FldMaxTags" }
+                @{ Kind = "Cycle"; Prop = "ExistingTagMode"; LabelKey = "FldExistingTagMode"; Choices = @("Complete", "Skip", "Overwrite") }
+                @{ Kind = "Cycle"; Prop = "RawSidecarNaming"; LabelKey = "FldRawSidecarNaming"; Choices = @("Auto", "Both", "BaseName", "FullName") }
+                @{ Kind = "Cycle"; Prop = "FileTypeFilter"; LabelKey = "FldFileTypeFilter"; Choices = @("AllPhotos", "LocalLlmSafe", "RasterOnly", "RawOnly") }
+                @{ Kind = "String"; Prop = "TagsDictionaryPath"; AllowEmpty = $true; LabelKey = "FldTagsDictPath" }
+                @{ Kind = "Bool"; Prop = "ForceRetag"; LabelKey = "FldForceRetag" }
+            )
+        }
         "SyncXmp" {
             return @(
                 @{ Kind = "TargetScope"; LabelKey = "FldTargetScope" }
@@ -366,7 +386,8 @@ $mainItems = @(
     @{ Key = "4"; ToolId = "Tagger";           TitleKey = "Menu4Title" }
     @{ Key = "5"; ToolId = "SyncXmp";          TitleKey = "Menu5Title" }
     @{ Key = "6"; ToolId = "SetAuthor";        TitleKey = "Menu6Title" }
-    @{ Key = "7"; ToolId = "Dirs";             TitleKey = "Menu7Title" }
+    @{ Key = "7"; ToolId = "CloudBatchTagger"; TitleKey = "Menu7BatchTitle" }
+    @{ Key = "8"; ToolId = "Dirs";             TitleKey = "Menu8Title" }
     @{ Key = "Q"; ToolId = "Quit";             TitleKey = "MenuQuit" }
 )
 
@@ -396,7 +417,7 @@ while ($true) {
     if ($act.Kind -in @("Enter", "Space")) {
         $activateIdx = $mainSel
     }
-    elseif ($act.Kind -eq "Number" -and $act.Number -ge 1 -and $act.Number -le 7) {
+    elseif ($act.Kind -eq "Number" -and $act.Number -ge 1 -and $act.Number -le 8) {
         $activateIdx = $act.Number - 1
         $mainSel = $activateIdx
     }

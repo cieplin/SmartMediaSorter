@@ -53,9 +53,14 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_FREE_API_KEY: ${GEMINI_FREE_API_KEY:-}
+      GEMINI_PAID_API_KEY: ${GEMINI_PAID_API_KEY:-}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
       GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
       SMARTMEDIA_BUDGET_SUBSCRIPTION: ${SMARTMEDIA_BUDGET_SUBSCRIPTION:-}
       SMARTMEDIA_BQ_BILLING_TABLE: ${SMARTMEDIA_BQ_BILLING_TABLE:-}
+      SMARTMEDIA_DEFAULT_PATH: ${SMARTMEDIA_DEFAULT_PATH:-}
+      SMARTMEDIA_DATABASE_PATH: ${SMARTMEDIA_DATABASE_PATH:-}
       SMARTMEDIA_TAGS_DICTIONARY_PATH: ${SMARTMEDIA_TAGS_DICTIONARY_PATH:-}
     volumes:
       - "${PHOTOS_HOST_PATH:-/volume1/Pictures}:/photos"
@@ -72,6 +77,37 @@ services:
         limits:
           cpus: "4.0"
           memory: 2G
+
+  # Cloud Batch API runner (Google / OpenCode) for NAS UGREEN DXP4800 Plus (or Linux PC)
+  # Run with: docker compose --profile batch run --rm batch-tagger -Path /photos -ProviderMode GooglePaidBatch -WhatIf
+  batch-tagger:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    profiles: ["batch"]
+    entrypoint: ["pwsh", "-NoProfile", "-File", "/app/Tag-MediaPhotosBatch.ps1"]
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_FREE_API_KEY: ${GEMINI_FREE_API_KEY:-}
+      GEMINI_PAID_API_KEY: ${GEMINI_PAID_API_KEY:-}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:-}
+      SMARTMEDIA_DEFAULT_PATH: ${SMARTMEDIA_DEFAULT_PATH:-}
+      SMARTMEDIA_DATABASE_PATH: ${SMARTMEDIA_DATABASE_PATH:-}
+      SMARTMEDIA_TAGS_DICTIONARY_PATH: ${SMARTMEDIA_TAGS_DICTIONARY_PATH:-}
+    volumes:
+      - "${PHOTOS_HOST_PATH:-/volume1/Pictures}:/photos"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
 
 volumes:
   llama_models:
