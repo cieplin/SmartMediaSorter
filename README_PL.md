@@ -283,15 +283,54 @@ Skrypt skanuje katalog w poszukiwaniu plików RAW (`.cr2`, `.cr3`, `.nef`, `.arw
 .\Set-MediaAuthor.ps1 -Path "X:\Pictures" -Author "Łukasz Ciepliński" -Force
 ```
 
+### Tagowanie zdjęć w chmurze w trybie wsadowym / Batch (`Tag-MediaPhotosBatch.ps1`)
+Alternatywa dla lokalnego/hybrydowego `Tag-MediaPhotos.ps1`, wykorzystująca chmurowe przetwarzanie **Batch API (-50% ceny)** lub kolejki Free Tier z checkpointami, z pełną obsługą par `JPG + RAW`, słownika `.smartmediasorter_tags.json`, ochrony tagów `People|...` i kluczy API w pliku `.env`.
+
+Skopiuj `.env.example` jako `.env` i uzupełnij wybrane klucze (`GEMINI_FREE_API_KEY`, `GEMINI_PAID_API_KEY` lub wspólny `GEMINI_API_KEY`, oraz `OPENCODE_API_KEY`). W `.env` możesz też ustawić domyślny katalog startowy (`SMARTMEDIA_DEFAULT_PATH`), lokalizację bazy (`SMARTMEDIA_DATABASE_PATH` — plik `.json` lub katalog) oraz słownika tagów (`SMARTMEDIA_TAGS_DICTIONARY_PATH`). Plik `.env` oraz stan zadań `.smartmediasorter_batch_jobs.json` są ignorowane przez Git.
+
+Baza `.smartmediasorter_db.json` zapisuje dla każdego otagowanego pliku znacznik `TaggedAtUtc` oraz użyty model (`TagProviderModel`, np. `GeminiBatch:gemini-3.5-flash-lite`), dzięki czemu po zmianie modelu/dostawcy już otagowane i niezmienione zdjęcia są automatycznie pomijane (chyba że podasz `-ForceRetag`).
+
+| Tryb (`-ProviderMode`) | Mechanizm | Domyślny model (`-Model`) | Klucz w `.env` | Uwagi |
+| :--- | :--- | :--- | :--- | :--- |
+| `GooglePaidBatch` | Gemini Batch API (`:batchGenerateContent` + JSONL File API, **-50%**) | `gemini-3.5-flash-lite` | `GEMINI_PAID_API_KEY` (fallback `GEMINI_API_KEY`) | Najtańszy płatny batch Google (obsługuje `SubmitOnly` / `Collect`) |
+| `GoogleFree` | Kolejka RPM na `:generateContent` z `429 Retry-After` i checkpointami | `gemini-3.5-flash-lite` | `GEMINI_FREE_API_KEY` (fallback `GEMINI_API_KEY`) | Google nie udostępnia Batch API w Free Tier (`403`) |
+| `OpenCodePaidBatch` | OpenCode Console Batch API (`POST /inference/v1/batches`, **-50%**) | `claude-haiku-5-5` | `OPENCODE_API_KEY` | Najtańszy płatny batch vision w OpenCode (obsługuje `SubmitOnly` / `Collect`) |
+| `OpenCodeFree` | Lokalna kolejka przez oficjalne CLI `opencode run` | `opencode/nemotron-3.5-super-vl-free` | brak | Darmowe modele OpenCode wymagają lokalnego CLI `opencode` (HTTP zwraca `403`) |
+
+> **Uwaga o prywatności:** w trybach darmowych (`GoogleFree`, część modeli `OpenCodeFree`) dostawcy mogą wykorzystywać przesyłane obrazy do ulepszania swoich modeli. Dla wrażliwych zdjęć użyj trybów płatnych (`GooglePaidBatch` / `OpenCodePaidBatch`).
+
+```powershell
+# Symulacja z szacowaniem kosztu (0 wywołań HTTP/CLI):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -WhatIf
+
+# Praca dwuetapowa dla dużych kolekcji (wyślij batch -> odbierz po zakończeniu):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action SubmitOnly
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action Status
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GooglePaidBatch -Action Collect
+
+# OpenCode płatny Batch API (klucz OPENCODE_API_KEY z .env):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode OpenCodePaidBatch -EnvFile ".\.env"
+
+# Google Free Tier (kontrolowane tempo RPM + automatyczne wznawianie):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode GoogleFree -RequestsPerMinute 6
+
+# OpenCode Free (przez zainstalowane CLI `opencode`):
+.\Tag-MediaPhotosBatch.ps1 -Path "X:\Pictures\2026" -ProviderMode OpenCodeFree
+
+# Uruchomienie przez Docker Compose:
+PHOTOS_HOST_PATH=/volume1/Pictures docker compose -f docker/docker-compose.yml --profile batch run --rm batch-tagger -Path /photos -ProviderMode GooglePaidBatch -WhatIf
+```
+
 ---
 
 ## Uruchamianie testów automatycznych
 
-Skrypty testów integracyjnych weryfikują wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
+Skrypty testów integracyjnych weryfikują wszystkie narzędzia (`SmartMediaSorter.ps1`, `Find-MediaDuplicates.ps1`, `Remove-DuplicateFolders.ps1`, `Tag-MediaPhotos.ps1`, `Tag-MediaPhotosBatch.ps1`, `Set-MediaAuthor.ps1`, `Start-SmartMediaUI.ps1`) wraz ze wspólnym modułem `SmartMediaCommon.ps1`:
 
 ```powershell
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaSorter.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotos.ps1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-TagMediaPhotosBatch.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SetMediaAuthor.ps1
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-SmartMediaUI.ps1
 ```

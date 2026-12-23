@@ -110,6 +110,24 @@ function New-DefaultTuiConfig {
                 TagsDictionaryPath  = $defaults.TagsDictionaryPath
                 ForceRetag          = $false
             }
+            CloudBatchTagger = @{
+                TargetSelection    = "Destination"
+                CustomPath         = ""
+                ProviderMode       = "GooglePaidBatch"
+                Action             = "SubmitAndWait"
+                Model              = ""
+                EnvFile            = ""
+                BatchChunkSize     = 200
+                RequestsPerMinute  = 6
+                MaxRequestsPerRun  = 0
+                TagLanguage        = "pl"
+                MaxTags            = 8
+                ExistingTagMode    = "Complete"
+                RawSidecarNaming   = "Auto"
+                FileTypeFilter     = "AllPhotos"
+                TagsDictionaryPath = $defaults.TagsDictionaryPath
+                ForceRetag         = $false
+            }
             SyncXmp = @{
                 TargetSelection     = "Destination"
                 CustomPath          = ""
@@ -441,6 +459,29 @@ function Get-TuiToolSplat {
             if (-not [string]::IsNullOrWhiteSpace($o.ExcludeExtensions)) {
                 $exclArr = @(([string]$o.ExcludeExtensions -split '[,;\s]+') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 if ($exclArr.Count -gt 0) { $p["ExcludeExtensions"] = $exclArr }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($o.TagsDictionaryPath)) {
+                $p["TagsDictionaryPath"] = [string]$o.TagsDictionaryPath
+            }
+            if ($o.ForceRetag) { $p["ForceRetag"] = [switch]::new($true) }
+        }
+        '^(CloudBatchTagger|Tag-MediaPhotosBatch(\.ps1)?)$' {
+            $scriptName = "Tag-MediaPhotosBatch.ps1"
+            $o = $Config.Tools.CloudBatchTagger
+            $p["Path"] = Resolve-TuiEffectiveTargetPath -Config $Config -ToolOptions $o
+            $p["ProviderMode"] = [string]$o.ProviderMode
+            $p["Action"] = [string]$o.Action
+            if (-not [string]::IsNullOrWhiteSpace($o.Model)) { $p["Model"] = [string]$o.Model }
+            if (-not [string]::IsNullOrWhiteSpace($o.EnvFile)) { $p["EnvFile"] = [string]$o.EnvFile }
+            $p["BatchChunkSize"] = [int]$o.BatchChunkSize
+            $p["RequestsPerMinute"] = [int]$o.RequestsPerMinute
+            if ([int]$o.MaxRequestsPerRun -gt 0) { $p["MaxRequestsPerRun"] = [int]$o.MaxRequestsPerRun }
+            $p["Language"] = [string]$o.TagLanguage
+            $p["MaxTags"] = [int]$o.MaxTags
+            $p["ExistingTagMode"] = [string]$o.ExistingTagMode
+            $p["RawSidecarNaming"] = [string]$o.RawSidecarNaming
+            if (-not [string]::IsNullOrWhiteSpace($o.FileTypeFilter) -and $o.FileTypeFilter -ne "AllPhotos") {
+                $p["FileTypeFilter"] = [string]$o.FileTypeFilter
             }
             if (-not [string]::IsNullOrWhiteSpace($o.TagsDictionaryPath)) {
                 $p["TagsDictionaryPath"] = [string]$o.TagsDictionaryPath

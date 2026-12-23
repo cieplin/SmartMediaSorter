@@ -60,7 +60,7 @@ try {
     Assert-True ($fb.UsedFallback -and $fb.SavedPath -and (Test-Path -LiteralPath $fb.SavedPath)) "Unwritable config path falls back to the temp directory"
 
     Write-Host "`nTest 3: CLI command preview for all tools..." -ForegroundColor Cyan
-    foreach ($tool in @("Sorter", "Duplicates", "RemoveDuplicates", "Tagger", "SyncXmp", "SetAuthor")) {
+    foreach ($tool in @("Sorter", "Duplicates", "RemoveDuplicates", "Tagger", "CloudBatchTagger", "SyncXmp", "SetAuthor")) {
         $splat = Get-TuiToolSplat -ToolId $tool -Config $cfg
         $line = Format-TuiCommandPreview -ScriptName $splat.ScriptName -Parameters $splat.Parameters -WhatIf $true
         Assert-True ($line.StartsWith(".\$($splat.ScriptName)") -and $line.EndsWith("-WhatIf") -and (Test-Path (Join-Path $repoRoot $splat.ScriptName))) "$tool preview -> $($splat.ScriptName)"
@@ -75,6 +75,13 @@ try {
     $taggerSplat = Get-TuiToolSplat -ToolId "Tagger" -Config $cfg
     $taggerPreview = Format-TuiCommandPreview -ScriptName $taggerSplat.ScriptName -Parameters $taggerSplat.Parameters -WhatIf $true
     Assert-True ($taggerPreview -match '-FileTypeFilter "LocalLlmSafe"' -and $taggerPreview -match '-IncludeExtensions "\.jpg","\.png"' -and $taggerPreview -match '-ExcludeExtensions "\.heic"' -and $taggerPreview -match '-TagsDictionaryPath "X:\\Pictures\\\.smartmediasorter_tags\.json"') "Tagger preview includes FileTypeFilter, IncludeExtensions, ExcludeExtensions, and TagsDictionaryPath"
+
+    $cfg.Tools.CloudBatchTagger.ProviderMode = "OpenCodePaidBatch"
+    $cfg.Tools.CloudBatchTagger.Action = "SubmitOnly"
+    $cfg.Tools.CloudBatchTagger.EnvFile = "C:\keys\.env"
+    $batchSplat = Get-TuiToolSplat -ToolId "CloudBatchTagger" -Config $cfg
+    $batchPreview = Format-TuiCommandPreview -ScriptName $batchSplat.ScriptName -Parameters $batchSplat.Parameters -WhatIf $true
+    Assert-True ($batchPreview -match '-ProviderMode "OpenCodePaidBatch"' -and $batchPreview -match '-Action "SubmitOnly"' -and $batchPreview -match '-EnvFile "C:\\keys\\\.env"') "CloudBatchTagger preview includes ProviderMode, Action, and EnvFile"
 
     $cfg.Tools.SyncXmp.ThrottleLimit = 12
     $syncXmpSplat = Get-TuiToolSplat -ToolId "SyncXmp" -Config $cfg
