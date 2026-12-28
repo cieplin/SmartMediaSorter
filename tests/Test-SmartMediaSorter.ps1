@@ -220,6 +220,22 @@ try {
     Assert-True (Test-Path -LiteralPath $expectedCopiedFile -PathType Leaf) "Destination file exists after -CopyOnly"
     Assert-True (Test-Path -LiteralPath $imgCopyTest -PathType Leaf) "Source file was preserved in -CopyOnly mode"
 
+    # --- TEST 5b: -IncludeVideos switch ---
+    Write-Host "`nRunning Test 5b: -IncludeVideos switch..." -ForegroundColor Cyan
+    $sampleVideo = Join-Path -Path $sourceDir -ChildPath "CLIP_0001.MP4"
+    [System.IO.File]::WriteAllBytes($sampleVideo, [byte[]](0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6D, 0x70, 0x34, 0x32))
+    $videoDate = [datetime]::ParseExact("2020-04-12 16:45:10", "yyyy-MM-dd HH:mm:ss", [System.Globalization.CultureInfo]::InvariantCulture)
+    (Get-Item -LiteralPath $sampleVideo).LastWriteTime = $videoDate
+
+    $withoutVideoStats = & $sorterScript -SourcePath $sourceDir -DestinationPath $destDir -ExifToolPath $ExifToolPath -LogPath $logFile -PassThru
+    Assert-True ($withoutVideoStats.Moved -eq 0) "Without -IncludeVideos, video file is ignored"
+    Assert-True (Test-Path -LiteralPath $sampleVideo -PathType Leaf) "Video file remains in source directory without -IncludeVideos"
+
+    $withVideoStats = & $sorterScript -SourcePath $sourceDir -DestinationPath $destDir -ExifToolPath $ExifToolPath -LogPath $logFile -IncludeVideos -PassThru
+    $expectedVideoDest = Join-Path -Path (Join-Path -Path (Join-Path -Path $destDir -ChildPath "2020") -ChildPath "2020-04") -ChildPath "2020-04-12_164510_000.mp4"
+    Assert-True ($withVideoStats.Moved -eq 1) "With -IncludeVideos, video file is moved"
+    Assert-True (Test-Path -LiteralPath $expectedVideoDest -PathType Leaf) "Video file renamed and moved to 2020/2020-04/2020-04-12_164510_000.mp4"
+
     # --- TEST 6: Find-MediaDuplicates.ps1 (Filename Hint + Content SHA-256 + Local _Duplicates Folder) ---
     Write-Host "`nRunning Test 6: Find-MediaDuplicates.ps1 (Name hint -> SHA-256 -> Local _Duplicates folder)..." -ForegroundColor Cyan
     $dupTestDir = Join-Path -Path $testRoot -ChildPath "DupScanRoot"

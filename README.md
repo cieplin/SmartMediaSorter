@@ -95,6 +95,9 @@ These folders are skipped during directory tree traversal without descending int
 # Copy instead of moving
 .\SmartMediaSorter.ps1 -CopyOnly
 
+# Sort both photos and video files (.mp4, .mov, .mkv, .avi, etc.)
+.\SmartMediaSorter.ps1 -IncludeVideos
+
 # Force a full database rebuild
 .\SmartMediaSorter.ps1 -RebuildDatabase
 ```

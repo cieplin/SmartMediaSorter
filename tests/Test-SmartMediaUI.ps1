@@ -68,6 +68,12 @@ try {
     $esc = Format-TuiCommandPreview -ScriptName "X.ps1" -Parameters ([ordered]@{ Path = 'a "b" $c' })
     Assert-True ($esc -eq '.\X.ps1 -Path "a `"b`" `$c"') "Preview escapes quotes and dollar signs"
 
+    $cfg.Tools.Sorter.IncludeVideos = $true
+    $sorterSplat = Get-TuiToolSplat -ToolId "Sorter" -Config $cfg
+    $sorterPreview = Format-TuiCommandPreview -ScriptName $sorterSplat.ScriptName -Parameters $sorterSplat.Parameters -WhatIf $true
+    Assert-True ($sorterPreview -match '-IncludeVideos') "Sorter preview includes -IncludeVideos when enabled"
+    $cfg.Tools.Sorter.IncludeVideos = $false
+
     $cfg.Tools.Tagger.FileTypeFilter = "LocalLlmSafe"
     $cfg.Tools.Tagger.IncludeExtensions = ".jpg, .png"
     $cfg.Tools.Tagger.ExcludeExtensions = ".heic"

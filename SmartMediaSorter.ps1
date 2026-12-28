@@ -62,6 +62,10 @@
 .PARAMETER IncludeExtensions
     List of file extensions (with leading dot) to process.
 
+.PARAMETER IncludeVideos
+    If specified, appends common video file extensions (.mp4, .mov, .m4v, .mkv, .avi,
+    .mts, .m2ts, .3gp, .3g2, .wmv, .webm, .mpg, .mpeg, .flv, .ts) to IncludeExtensions.
+
 .PARAMETER PassThru
     If specified, returns a summary object with processing statistics at the end.
 
@@ -72,6 +76,10 @@
 .EXAMPLE
     .\SmartMediaSorter.ps1 -SourcePath "X:\Photos" -DestinationPath "X:\Pictures"
     Moves photos from X:\Photos to X:\Pictures, renaming, skipping duplicates, and updating the database.
+
+.EXAMPLE
+    .\SmartMediaSorter.ps1 -IncludeVideos -WhatIf
+    Simulates sorting both photos and video files from X:\Photos to X:\Pictures.
 
 .EXAMPLE
     .\SmartMediaSorter.ps1 -RebuildDatabase
@@ -118,6 +126,9 @@ param(
     ),
 
     [Parameter()]
+    [switch]$IncludeVideos,
+
+    [Parameter()]
     [switch]$PassThru
 )
 
@@ -144,7 +155,25 @@ if (-not (Test-Path -LiteralPath $SourcePath -PathType Container)) {
 
 $resolvedSource = Resolve-ValidatedMediaDirectory -Path $SourcePath -LogFile $LogPath
 $normalizedDest = Resolve-ValidatedMediaDirectory -Path $DestinationPath -MustExist $false -LogFile $LogPath
-$normalizedExtensions = @($IncludeExtensions | ForEach-Object { $_.ToLowerInvariant() })
+
+$videoExtensions = @(
+    ".mp4", ".mov", ".m4v", ".mkv", ".avi", ".mts", ".m2ts",
+    ".3gp", ".3g2", ".wmv", ".webm", ".mpg", ".mpeg", ".flv", ".ts"
+)
+$extSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+foreach ($ext in $IncludeExtensions) {
+    if (-not [string]::IsNullOrWhiteSpace($ext)) {
+        $cleanExt = $ext.Trim().ToLowerInvariant()
+        if (-not $cleanExt.StartsWith('.')) { $cleanExt = ".$cleanExt" }
+        [void]$extSet.Add($cleanExt)
+    }
+}
+if ($IncludeVideos) {
+    foreach ($vExt in $videoExtensions) {
+        [void]$extSet.Add($vExt)
+    }
+}
+$normalizedExtensions = @($extSet)
 
 if (-not $NoDatabase -and [string]::IsNullOrWhiteSpace($DatabasePath)) {
     $DatabasePath = Join-Path -Path $normalizedDest -ChildPath ".smartmediasorter_db.json"
@@ -154,7 +183,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($DatabasePath)) {
 }
 
 $operationMode = if ($CopyOnly) { "COPY" } else { "MOVE" }
-Write-SorterLog -Message "Starting SmartMediaSorter (Mode=$operationMode, WhatIf=$WhatIfPreference, Source='$resolvedSource', Destination='$normalizedDest', UseDatabase=$(-not $NoDatabase))" -Level "INFO" -LogFile $LogPath
+Write-SorterLog -Message "Starting SmartMediaSorter (Mode=$operationMode, WhatIf=$WhatIfPreference, Recurse=$([bool]$Recurse), IncludeVideos=$([bool]$IncludeVideos), Source='$resolvedSource', Destination='$normalizedDest', UseDatabase=$(-not $NoDatabase))" -Level "INFO" -LogFile $LogPath
 
 # Load or initialize database
 $sorterDb = if (-not $NoDatabase -and -not $RebuildDatabase -and -not [string]::IsNullOrWhiteSpace($DatabasePath)) {

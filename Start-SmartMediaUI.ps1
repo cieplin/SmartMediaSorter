@@ -96,6 +96,7 @@ function Get-TuiToolFieldDefinitions {
                 @{ Kind = "ConfigDir"; Prop = "DestinationPath"; LabelKey = "FldDestPath" }
                 @{ Kind = "Bool"; Prop = "CopyOnly"; LabelKey = "FldCopyOnly" }
                 @{ Kind = "Bool"; Prop = "Recurse"; LabelKey = "FldRecurse" }
+                @{ Kind = "Bool"; Prop = "IncludeVideos"; LabelKey = "FldIncludeVideos" }
                 @{ Kind = "Cycle"; Prop = "DatabaseMode"; LabelKey = "FldDatabaseMode"; Choices = @("Standard", "RebuildDatabase", "NoDatabase") }
             )
         }

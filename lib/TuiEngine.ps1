@@ -70,9 +70,10 @@ function New-DefaultTuiConfig {
         WhatIf          = $true
         Tools           = @{
             Sorter = @{
-                CopyOnly     = $false
-                Recurse      = $true
-                DatabaseMode = "Standard"
+                CopyOnly      = $false
+                Recurse       = $true
+                IncludeVideos = $false
+                DatabaseMode  = "Standard"
             }
             Duplicates = @{
                 TargetSelection       = "Destination"
@@ -394,6 +395,7 @@ function Get-TuiToolSplat {
             $p["DestinationPath"] = [string]$Config.DestinationPath
             if ($o.CopyOnly) { $p["CopyOnly"] = [switch]::new($true) }
             if (-not $o.Recurse) { $p["Recurse"] = $false }
+            if ($o.IncludeVideos) { $p["IncludeVideos"] = [switch]::new($true) }
             if ($o.DatabaseMode -eq "RebuildDatabase") { $p["RebuildDatabase"] = [switch]::new($true) }
             elseif ($o.DatabaseMode -eq "NoDatabase") { $p["NoDatabase"] = [switch]::new($true) }
         }

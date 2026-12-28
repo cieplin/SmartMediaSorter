@@ -90,6 +90,9 @@ Foldery te są pomijane na poziomie drzewa katalogów (skrypty nie wchodzą do n
 # Kopiowanie zamiast przenoszenia
 .\SmartMediaSorter.ps1 -CopyOnly
 
+# Sortowanie zdjęć razem z plikami wideo (.mp4, .mov, .mkv, .avi itd.)
+.\SmartMediaSorter.ps1 -IncludeVideos
+
 # Wymuszenie pełnej przebudowy bazy danych hashy
 .\SmartMediaSorter.ps1 -RebuildDatabase
 ```
